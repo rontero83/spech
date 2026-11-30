@@ -1,0 +1,371 @@
+{
+  "version": 2,
+  "name": "Product Baseline Reconstruction",
+  "stages": [
+    {
+      "id": "A",
+      "title": "Evidence",
+      "directory": "bootstrap/",
+      "summary": "Facts and proofs taken from the source repositories. Nothing here is normative."
+    },
+    {
+      "id": "B",
+      "title": "OpenSpec baseline",
+      "directory": "openspec/",
+      "summary": "Requirements and scenarios that cite the evidence of stage A and are approved by the owner."
+    },
+    {
+      "id": "C",
+      "title": "User stories and UAT",
+      "directory": "user-stories/, uat/",
+      "summary": "Derived documents that reference the requirements and scenarios of stage B."
+    }
+  ],
+  "gates": [
+    {
+      "id": "G0",
+      "title": "Scope & Tools",
+      "phase": 1
+    },
+    {
+      "id": "G1",
+      "title": "Capability Map",
+      "phase": 2
+    },
+    {
+      "id": "G2",
+      "title": "Baseline Approval",
+      "phase": 5
+    },
+    {
+      "id": "G3",
+      "title": "Stories & UAT Review",
+      "phase": 7
+    },
+    {
+      "id": "G4",
+      "title": "Bootstrap Acceptance",
+      "phase": 8
+    }
+  ],
+  "phases": [
+    {
+      "n": 1,
+      "stage": "A",
+      "title": "Workspace & Governance",
+      "gate": "G0",
+      "goal": "The owner can confirm that the environment, the access boundaries and the infrastructure are ready: every source repository is recorded with a snapshot, the specification repository is its own Git repository with an initialized OpenSpec root, no source file was touched, and the Gate G0 questions and decisions are written down.",
+      "requirements": [
+        {
+          "id": "GOV-01",
+          "text": "`bootstrap/REPOSITORIES.md` lists every registered source repository with branch, full 40-character HEAD SHA, CLEAN or DIRTY state, remote without credentials, stack, entry points, tests, and the API, database and event schemas found."
+        },
+        {
+          "id": "GOV-02",
+          "text": "The specification repository is its own Git repository and an initialized OpenSpec root (`openspec/config.yaml`, `openspec/specs/`, `openspec/changes/`) with the directories `bootstrap/`, `docs/adr/`, `docs/system/`, `user-stories/` and `uat/`: the actual output of `spech check-spec`, `openspec --version` and `git rev-parse --show-toplevel` is recorded in `bootstrap/BOOTSTRAP-REPORT.md`."
+        },
+        {
+          "id": "GOV-03",
+          "text": "`user-stories/README.md` and `uat/README.md` exist and state the rules for filling these directories."
+        },
+        {
+          "id": "GOV-04",
+          "text": "`docs/adr/` holds an ADR register with the status and origin of every documented ADR that was imported or found, or a recorded blocker when the owner has not named an ADR source; imported documents (listed in `IMPORTED.md`) are inputs and are never edited or overwritten."
+        },
+        {
+          "id": "GOV-05",
+          "text": "A read-only check (`spech verify-sources`) shows that no tracked file of any source repository changed; its output with the date is recorded in the report."
+        },
+        {
+          "id": "GOV-06",
+          "text": "The Gate G0 questions are recorded in `bootstrap/OPEN-QUESTIONS.md` and the owner's decisions in `bootstrap/APPROVALS.md`."
+        }
+      ],
+      "outputs": [
+        "bootstrap/REPOSITORIES.md",
+        "bootstrap/BOOTSTRAP-REPORT.md",
+        "bootstrap/OPEN-QUESTIONS.md",
+        "bootstrap/APPROVALS.md",
+        "docs/adr/",
+        "user-stories/README.md",
+        "uat/README.md"
+      ]
+    },
+    {
+      "n": 2,
+      "stage": "A",
+      "title": "System Discovery",
+      "gate": "G1",
+      "goal": "The owner sees a map of the product that was checked against the code (components, interfaces, data, events, user-interface flows, roles) and a first catalogue of business capabilities with the recorded depth of analysis of every source repository.",
+      "requirements": [
+        {
+          "id": "DISC-01",
+          "text": "`docs/system/SYSTEM-MAP.md` describes components and services, their role, entry points, storages, jobs and workers, and external dependencies, each with a code reference."
+        },
+        {
+          "id": "DISC-02",
+          "text": "`docs/system/API-INVENTORY.md` lists every externally reachable interface of every component (HTTP route, RPC method, CLI command, message handler) with the required authorization, file and line, and records the differences from what the owner or the documents state."
+        },
+        {
+          "id": "DISC-03",
+          "text": "`docs/system/DATABASE-MAP.md` lists tables or collections, relations, constraints and access policies taken from migrations and schemas, and which component reads and writes each of them - or holds a recorded search that shows there is no persistent storage in scope."
+        },
+        {
+          "id": "DISC-04",
+          "text": "`docs/system/EVENT-MAP.md` lists producers, channels or topics, event types and consumers with code references - or holds a recorded search that shows there are none."
+        },
+        {
+          "id": "DISC-05",
+          "text": "`docs/system/FRONTEND-MAP.md` lists screens or routes, the roles they require and the backend interfaces they call, each call matched to the interface inventory or marked as a discrepancy - or holds a recorded search that shows there is no user interface in scope."
+        },
+        {
+          "id": "DISC-06",
+          "text": "`docs/system/ROLES.md` lists the roles and actors that the code confirms; disputed roles are marked unknown."
+        },
+        {
+          "id": "DISC-07",
+          "text": "`bootstrap/CAPABILITIES.md` lists capabilities in kebab-case by business domain, never by repository name, with the depth of analysis for every repository x capability pair and no empty cell."
+        },
+        {
+          "id": "DISC-08",
+          "text": "The owner receives a capability-map brief for Gate G1: functional areas, repository coverage, non-obvious boundaries and the main unknowns."
+        }
+      ],
+      "outputs": [
+        "docs/system/SYSTEM-MAP.md",
+        "docs/system/API-INVENTORY.md",
+        "docs/system/DATABASE-MAP.md",
+        "docs/system/EVENT-MAP.md",
+        "docs/system/FRONTEND-MAP.md",
+        "docs/system/ROLES.md",
+        "bootstrap/CAPABILITIES.md",
+        "bootstrap/REVIEWS/G1-CAPABILITY-MAP.md"
+      ]
+    },
+    {
+      "n": 3,
+      "stage": "A",
+      "title": "Behavior Reconstruction",
+      "gate": null,
+      "goal": "For every capability the owner sees the reconstructed behaviour, in which each significant rule rests on a checkable source in the code or is marked as a hypothesis, and contradictions, probable defects and unknowns are kept apart.",
+      "requirements": [
+        {
+          "id": "EVID-01",
+          "text": "For every capability `bootstrap/EVIDENCE/<capability>/` holds evidence records with repository, full commit SHA, path, verified line range, symbol and kind; a reference resolves with `git show <commit>:<path>`."
+        },
+        {
+          "id": "EVID-02",
+          "text": "Every reconstructed rule has an evidence status observed, verified, inferred or unknown and approval status draft; `verified` is used only with a saved reproducible check."
+        },
+        {
+          "id": "EVID-03",
+          "text": "`bootstrap/JOURNEYS.md` describes end-to-end user flows from the user's entry through interfaces, business rules, data and events to the feedback the user sees, with an evidence record on every link."
+        },
+        {
+          "id": "EVID-04",
+          "text": "`bootstrap/CONFLICTS.md` records discrepancies (user interface against backend, contract against tests, code against ADR, differing interpretations of a status, dead code, hidden feature flags) and keeps all alternative evidence."
+        },
+        {
+          "id": "EVID-05",
+          "text": "Probable defects and technical debt are listed separately in `bootstrap/DEFECTS.md` and do not become baseline norm."
+        },
+        {
+          "id": "EVID-06",
+          "text": "Unresolved questions about behaviour are added to `bootstrap/OPEN-QUESTIONS.md` with stable IDs, context and options."
+        }
+      ],
+      "outputs": [
+        "bootstrap/EVIDENCE/",
+        "bootstrap/JOURNEYS.md",
+        "bootstrap/CONFLICTS.md",
+        "bootstrap/DEFECTS.md",
+        "bootstrap/OPEN-QUESTIONS.md",
+        "bootstrap/CAPABILITIES.md"
+      ]
+    },
+    {
+      "n": 4,
+      "stage": "B",
+      "title": "Draft OpenSpec Baseline",
+      "gate": null,
+      "goal": "The specification repository is a registered OpenSpec store, and the owner receives a draft OpenSpec baseline by business capability: requirements and scenarios in {language} with stable IDs, each linked to evidence, applicable ADRs and conflicts, with no rule that has no source.",
+      "requirements": [
+        {
+          "id": "SPEC-01",
+          "text": "The specification repository is registered as an OpenSpec store with `spech store`, which runs `openspec store register` and verifies it with `openspec store list` and `openspec store doctor`; the transcript `.spech/store-setup.log` is copied into `bootstrap/BOOTSTRAP-REPORT.md` and `.openspec-store/` is committed in the specification repository. From here on the CLI is run from the product directory only with `--store <store>`."
+        },
+        {
+          "id": "SPEC-02",
+          "text": "`bootstrap/DRAFT-SPECS/<capability>/spec.md` exists for every capability in scope, in OpenSpec format (`### Requirement:`, `#### Scenario:`), with text in {language} and `SHALL` / `MUST` untranslated; `openspec/specs/` does not change in this phase."
+        },
+        {
+          "id": "SPEC-03",
+          "text": "Every requirement has a unique stable ID `REQ-<DOMAIN>-NNN` and every scenario `SC-<DOMAIN>-NNN-NN`; a search for duplicate IDs finds none."
+        },
+        {
+          "id": "SPEC-04",
+          "text": "Every requirement cites its evidence records, the applicable ADRs and conflicts; a rule without evidence is left out or marked as a hypothesis; probable defects are not written as requirements."
+        },
+        {
+          "id": "SPEC-05",
+          "text": "Every scenario is written as GIVEN / WHEN / THEN with a concrete initial state and an observable result."
+        },
+        {
+          "id": "SPEC-06",
+          "text": "Dependencies between capabilities are stated; a requirement that spans several components is stored once."
+        },
+        {
+          "id": "SPEC-07",
+          "text": "A structural check of the drafts with the installed OpenSpec CLI - on a scratch copy in a temporary OpenSpec root outside the product directory, removed afterwards, never by moving drafts into `openspec/specs/` - and a separate semantic self-check are done and their actual results recorded; neither is presented as human approval."
+        }
+      ],
+      "outputs": [
+        ".openspec-store/store.yaml",
+        "bootstrap/DRAFT-SPECS/",
+        "bootstrap/BOOTSTRAP-REPORT.md"
+      ]
+    },
+    {
+      "n": 5,
+      "stage": "B",
+      "title": "Human Baseline Review & Approval",
+      "gate": "G2",
+      "goal": "The normative baseline in `openspec/specs/` holds only requirements that the owner explicitly approved, and every decision can be traced to a record in `bootstrap/APPROVALS.md` with the source SHAs.",
+      "requirements": [
+        {
+          "id": "APPR-01",
+          "text": "For every capability the owner receives a review package in `bootstrap/REVIEWS/`: requirements, scenarios, sources, limits, conflicts with options, and suspected defects."
+        },
+        {
+          "id": "APPR-02",
+          "text": "Every decision of the owner is recorded in `bootstrap/APPROVALS.md`: who decided, when, what was approved or rejected, and the source SHAs."
+        },
+        {
+          "id": "APPR-03",
+          "text": "Only approved requirements are moved to `openspec/specs/`; the rest stays in `bootstrap/DRAFT-SPECS/`."
+        },
+        {
+          "id": "APPR-04",
+          "text": "`openspec validate --specs --strict --store <store>` (or the supported equivalent of the installed version) is run from the product directory and its actual result recorded."
+        },
+        {
+          "id": "APPR-05",
+          "text": "Architecture conclusions drawn from the implementation are filed in `docs/adr/` with status `proposed`; no ADR created in the bootstrap is `accepted` without the owner."
+        },
+        {
+          "id": "APPR-06",
+          "text": "`docs/SDLC-GUIDE.md` tells, for this product, how a Change is formulated with the OpenSpec skills, derived with `/spech:derive`, approved, handed to GSD Core in a code repository, verified with UAT, and synchronised and archived only after human acceptance; it names only commands that exist in the installed versions."
+        }
+      ],
+      "outputs": [
+        "bootstrap/REVIEWS/",
+        "bootstrap/APPROVALS.md",
+        "openspec/specs/",
+        "docs/adr/",
+        "docs/SDLC-GUIDE.md"
+      ]
+    },
+    {
+      "n": 6,
+      "stage": "C",
+      "title": "User Story Distillation",
+      "gate": null,
+      "goal": "The owner sees the user goals of the product as a story map and user stories in {language}; every story is traced to real requirements and scenarios and is honestly marked `approved-source` or `PROVISIONAL`.",
+      "requirements": [
+        {
+          "id": "STORY-01",
+          "text": "`user-stories/STORY-MAP.md` builds the chain actor -> journey -> activity -> step -> story and includes the flows that cross several repositories."
+        },
+        {
+          "id": "STORY-02",
+          "text": "Every story `US-<DOMAIN>-NNN` follows the story template, is written in {language}, and has measurable acceptance criteria that add no behaviour beyond its source requirements and scenarios."
+        },
+        {
+          "id": "STORY-03",
+          "text": "Every story references real REQ and SC IDs; it is `approved-source` only when its sources are approved, otherwise `PROVISIONAL`; technical mechanisms are `enabler` cards, never 'as the system I want'."
+        },
+        {
+          "id": "STORY-04",
+          "text": "`user-stories/INDEX.md` gives navigation by stable ID; every document ID in the stories, the map and the index is a working relative link; every priority is `unassigned`."
+        }
+      ],
+      "outputs": [
+        "user-stories/STORY-MAP.md",
+        "user-stories/INDEX.md",
+        "user-stories/stories/"
+      ]
+    },
+    {
+      "n": 7,
+      "stage": "C",
+      "title": "UAT Design",
+      "gate": "G3",
+      "goal": "The owner receives a product regression UAT catalogue: end-to-end cases in English with status NOT RUN, synthetic data and an environment description, where every approved scenario is covered by a case or by a documented exception.",
+      "requirements": [
+        {
+          "id": "UAT-01",
+          "text": "`uat/TEST-STRATEGY.md` covers scope, roles, test levels, entry and exit criteria, environments, use of mocks, risk-based prioritisation, test classes, evidence formats, and the policy for exceptions and re-runs."
+        },
+        {
+          "id": "UAT-02",
+          "text": "Suites in `uat/suites/` are grouped by journey; every case `UAT-<DOMAIN>-NNN` is written in English in a controlled unambiguous style (oriented to ASD-STE100, with no claim of certification), has all template fields and status `NOT RUN`."
+        },
+        {
+          "id": "UAT-03",
+          "text": "`uat/TEST-DATA.md` describes synthetic data only, with setup and cleanup; `uat/ENVIRONMENT.md` describes the environment; unknown facts are `TBD`."
+        },
+        {
+          "id": "UAT-04",
+          "text": "Cases that need a manual step, an external party or special rights are marked and carry an alternative check and the residual risk."
+        },
+        {
+          "id": "UAT-05",
+          "text": "Every approved scenario is covered by at least one UAT case or by a documented exception; every approved story has UAT coverage; the catalogue is usable for regression."
+        }
+      ],
+      "outputs": [
+        "uat/TEST-STRATEGY.md",
+        "uat/TEST-DATA.md",
+        "uat/ENVIRONMENT.md",
+        "uat/INDEX.md",
+        "uat/suites/",
+        "bootstrap/REVIEWS/G3-STORIES-UAT.md"
+      ]
+    },
+    {
+      "n": 8,
+      "stage": "C",
+      "title": "Traceability & Quality Audit",
+      "gate": "G4",
+      "goal": "The owner receives a checkable end-to-end trace from code to UAT, an honest list of gaps and the final report, and on that basis accepts or does not accept the result at Gate G4.",
+      "requirements": [
+        {
+          "id": "TRACE-01",
+          "text": "`uat/TRACEABILITY.md` holds a two-way matrix: repository + SHA + file and lines -> evidence -> REQ -> SC -> US -> UAT and back; every reference resolves to an existing artifact."
+        },
+        {
+          "id": "TRACE-02",
+          "text": "Gaps are listed separately: requirements without evidence or with contradictory evidence, scenarios without UAT, stories without REQ or SC, UAT without a source, areas analysed only at interface level, unapproved artifacts, and blocking dependencies."
+        },
+        {
+          "id": "TRACE-03",
+          "text": "A static check of ID uniqueness, link resolution and critical fields, and `openspec validate --all --strict --store <store>`, are done; the record separates what was checked by a script, by an independent agent and by a person."
+        },
+        {
+          "id": "TRACE-04",
+          "text": "The final `bootstrap/BOOTSTRAP-REPORT.md` describes what was checked, what is unknown, coverage, risks, check results, decided and open questions, and proposals for the next Change; the read-only check of the sources is repeated."
+        },
+        {
+          "id": "TRACE-05",
+          "text": "A GSD milestone audit of the documentation work is done, and the owner accepts the result at Gate G4; without acceptance the status is 'ready for review, not accepted'."
+        }
+      ],
+      "outputs": [
+        "uat/TRACEABILITY.md",
+        "bootstrap/BOOTSTRAP-REPORT.md",
+        "bootstrap/REVIEWS/G4-BOOTSTRAP-ACCEPTANCE.md",
+        "bootstrap/APPROVALS.md"
+      ]
+    }
+  ]
+}

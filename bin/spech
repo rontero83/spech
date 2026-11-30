@@ -1,0 +1,1169 @@
+#!/usr/bin/env python3
+"""spech - deterministic helper of the spech plugin.
+
+It does the mechanical, checkable steps of `/spech:init` and `/spech:bootstrap`:
+tool diagnostics, the state of a specification repository, document import with
+provenance, the registry and read-only check of source repositories, the OpenSpec
+store registration, rendering of the bootstrap mission, and the roadmap check.
+
+Standard library only. Commands that take no explicit path work on the product
+directory (the current directory unless --root is given). Source repositories are
+read with read-only git commands and are never written to.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+VERSION = "0.2.0"
+STATE_DIR = ".spech"
+CONFIG_NAME = "config.json"
+STORE_LOG = "store-setup.log"
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+TEMPLATES_DIR = os.path.join(PLUGIN_ROOT, "templates")
+BOOTSTRAP_DIR = os.path.join(TEMPLATES_DIR, "bootstrap")
+
+# The OpenSpec profile this plugin targets. The store commands below follow the
+# command definitions of this release; other releases need explicit confirmation.
+TARGET_OPENSPEC = ("2.1.",)
+OPENSPEC_PACKAGE = "@fission-ai/openspec@2.1.0"
+MIN_NODE = (22, 20, 0)
+OPENSPEC_ENV = {"OPENSPEC_TELEMETRY": "0", "DO_NOT_TRACK": "1", "OPENSPEC_NO_COMPLETIONS": "1",
+                "OPENSPEC_NO_UPDATE_CHECK": "1"}
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+GIT_READ_VERBS = ("rev-parse", "status", "remote", "check-ignore")
+LANGUAGES = {"en": "English", "ru": "Russian", "de": "German", "fr": "French", "es": "Spanish"}
+DEFAULT_SPEC_DIR = "product-spec"
+SPEC_DIRS = ("bootstrap", "docs/adr", "docs/system", "user-stories", "uat")
+OPENSPEC_PARTS = ("openspec/config.yaml", "openspec/specs", "openspec/changes")
+DOC_KINDS = ("adr", "system")
+DOC_TITLES = {"adr": "architecture decision records", "system": "system requirements and architecture documents"}
+DOC_HINTS = {
+    "adr": ("adr", "adrs", "decisions", "architecture-decisions", "architecture-decision-records"),
+    "system": ("requirements", "system-requirements", "srs", "architecture", "system-design", "system"),
+}
+DOC_RECORD = "IMPORTED.md"
+SKIP_DIRS = {".git", "node_modules", "vendor", "dist", "build", "target", ".venv", "venv", "__pycache__",
+             ".planning", ".idea", ".vscode"}
+SECRET_PATTERNS = (".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_ed25519*",
+                   "*.keystore", "credentials*", "secrets*")
+MAX_DOC_BYTES = 10 * 1024 * 1024
+SPEC_BLOCK_BEGIN = "<!-- SPECH:BEGIN -->"
+SPEC_BLOCK_END = "<!-- SPECH:END -->"
+RULES_BLOCK_BEGIN = "<!-- SPECH:BOOTSTRAP-RULES:BEGIN -->"
+RULES_BLOCK_END = "<!-- SPECH:BOOTSTRAP-RULES:END -->"
+
+
+class SpechError(Exception):
+    """A problem the user has to resolve; printed without a traceback."""
+
+
+# ----------------------------------------------------------------------------- basics
+
+def today():
+    return os.environ.get("SPECH_TODAY") or datetime.date.today().isoformat()
+
+
+def run(cmd, cwd=None, env=None):
+    """Run a command, return (returncode, stdout, stderr); 127 when it is not installed."""
+    full_env = dict(os.environ)
+    if env:
+        full_env.update(env)
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, env=full_env, capture_output=True, text=True)
+    except FileNotFoundError:
+        return 127, "", "%s: command not found" % cmd[0]
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def git_ro(repo, *args):
+    """Read-only git in `repo`. Only the verbs in GIT_READ_VERBS are allowed."""
+    if not args or args[0] not in GIT_READ_VERBS:
+        raise SpechError("internal: git verb %r is not in the read-only list" % (args[:1],))
+    if args[0] == "remote" and args[1:2] != ("get-url",):
+        raise SpechError("internal: only `git remote get-url` is allowed")
+    return run(["git", "--no-optional-locks", "-C", repo, *args])
+
+
+def git_toplevel(path):
+    if not os.path.isdir(path):
+        return None
+    rc, out, _ = git_ro(path, "rev-parse", "--show-toplevel")
+    return os.path.realpath(out.strip()) if rc == 0 and out.strip() else None
+
+
+def git_state(path):
+    """`own` when `path` is the root of a Git repository, `nested` when it lies inside one, else `none`."""
+    top = git_toplevel(path)
+    if top is None:
+        return "none"
+    return "own" if top == os.path.realpath(path) else "nested"
+
+
+def sha256_text(text):
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def inside(parent, child):
+    parent, child = os.path.realpath(parent), os.path.realpath(child)
+    return child == parent or child.startswith(parent + os.sep)
+
+
+def write_text(path, text):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
+def read_text(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def resolve(root, raw):
+    return os.path.realpath(os.path.join(root, os.path.expanduser(raw)))
+
+
+def shown(root, path):
+    """A path for messages: relative to the product directory when it lies inside it."""
+    return os.path.relpath(path, root) if inside(root, path) else path
+
+
+# ----------------------------------------------------------------------------- workspace configuration
+
+def state_path(root, name):
+    return os.path.join(root, STATE_DIR, name)
+
+
+def load_config(root, required=True):
+    path = state_path(root, CONFIG_NAME)
+    if not os.path.isfile(path):
+        if required:
+            raise SpechError("this directory is not a bootstrap workspace: %s is missing. Run "
+                             "`spech workspace` (the /spech:bootstrap skill does it)." % path)
+        return None
+    try:
+        cfg = json.loads(read_text(path))
+    except ValueError as exc:
+        raise SpechError("%s is not valid JSON: %s" % (path, exc))
+    if cfg.get("schema") != 1:
+        raise SpechError("%s has schema %r; this spech understands schema 1" % (path, cfg.get("schema")))
+    return cfg
+
+
+def save_config(root, cfg):
+    write_text(state_path(root, CONFIG_NAME), json.dumps(cfg, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def spec_abs(root, cfg):
+    return os.path.join(root, cfg["spec_dir"])
+
+
+def source_abs(root, src):
+    return src["path"] if os.path.isabs(src["path"]) else os.path.join(root, src["path"])
+
+
+# ----------------------------------------------------------------------------- tools
+
+def tool_version(cmd, env=None):
+    """Return (path, version) of a tool; version is None when it could not be read."""
+    path = shutil.which(cmd)
+    if not path:
+        return None, None
+    rc, out, err = run([path, "--version"], env=env)
+    text = (out or err).strip()
+    match = re.search(r"\d+\.\d+(?:\.\d+)?", text.splitlines()[0]) if text else None
+    return path, (match.group(0) if rc == 0 and match else None)
+
+
+def version_tuple(text):
+    return tuple(int(part) for part in re.findall(r"\d+", text or "")[:3])
+
+
+def detect_gsd(root):
+    """Find GSD Core on disk: installed by its installer (global or project) or as a Claude Code plugin.
+
+    Presence on disk does not prove that its skills are active in the running session.
+    """
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    found = []
+    for base, form in ((os.path.join(root, ".claude"), "installer-project"), (home, "installer-global")):
+        marker = os.path.join(base, "gsd-core", "VERSION")
+        if os.path.isfile(marker):
+            found.append({"form": form, "version": read_text(marker).strip() or None})
+    try:
+        data = json.loads(read_text(os.path.join(home, "plugins", "installed_plugins.json")))
+    except (OSError, ValueError):
+        data = {}
+    plugins = data.get("plugins", data) if isinstance(data, dict) else {}
+    if isinstance(plugins, dict):
+        for key, value in plugins.items():
+            if key.split("@")[0] != "gsd-core":
+                continue
+            entries = value if isinstance(value, list) else [value]
+            version = next((e.get("version") for e in entries if isinstance(e, dict) and e.get("version")), None)
+            found.append({"form": "plugin", "version": version, "id": key})
+    return found
+
+
+def preflight(root):
+    git_path, git_ver = tool_version("git")
+    node_path, node_ver = tool_version("node")
+    os_path, os_ver = tool_version("openspec", env=OPENSPEC_ENV)
+    gsd = detect_gsd(root)
+    if not os_path:
+        os_status = "missing"
+    elif not os_ver:
+        os_status = "unverified"
+    else:
+        os_status = "installed" if os_ver.startswith(TARGET_OPENSPEC) else "incompatible"
+    node_ok = bool(node_ver) and version_tuple(node_ver) >= MIN_NODE
+    report = {
+        "spech": VERSION,
+        "python": "%d.%d.%d" % sys.version_info[:3],
+        "git": {"path": git_path, "version": git_ver, "status": "installed" if git_path else "missing"},
+        "node": {"path": node_path, "version": node_ver,
+                 "status": "missing" if not node_path else ("installed" if node_ok else "incompatible")},
+        "openspec": {"path": os_path, "version": os_ver, "status": os_status, "target": TARGET_OPENSPEC[0] + "x"},
+        "gsd": gsd,
+        "gsd_status": "installed" if gsd else "missing",
+        "problems": [],
+        "warnings": [],
+    }
+    if not git_path:
+        report["problems"].append("git is not installed")
+    if os_status == "missing":
+        report["problems"].append("OpenSpec CLI is not installed (target profile: npm install -g %s)"
+                                  % OPENSPEC_PACKAGE)
+    elif os_status == "unverified":
+        report["problems"].append("`openspec --version` did not print a version")
+    elif os_status == "incompatible":
+        report["warnings"].append("OpenSpec %s is not the target profile %sx; compatibility needs explicit "
+                                  "confirmation - do not upgrade or downgrade silently"
+                                  % (os_ver, TARGET_OPENSPEC[0]))
+    if not gsd:
+        report["problems"].append("GSD Core was not found on disk (plugin `gsd-core`, or the installer "
+                                  "`npx @opengsd/gsd-core`); the bootstrap cannot run without it")
+    if len({g["form"].split("-")[0] for g in gsd}) > 1:
+        report["warnings"].append("GSD Core is installed both by its installer and as a plugin; keep one, "
+                                  "or its commands exist twice")
+    if not node_path:
+        report["warnings"].append("node is not on PATH (OpenSpec from npm and GSD Core need it)")
+    elif not node_ok:
+        report["warnings"].append("Node.js %s is older than %s, which OpenSpec 2.1.0 from npm requires"
+                                  % (node_ver, ".".join(str(n) for n in MIN_NODE)))
+    return report
+
+
+def cmd_preflight(args):
+    report = preflight(args.root)
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print("spech %s, python %s" % (report["spech"], report["python"]))
+        for tool in ("git", "node", "openspec"):
+            info = report[tool]
+            detail = "%s (%s)" % (info["version"] or "version unknown", info["path"]) if info["path"] else ""
+            print("%-9s %-12s %s" % (tool, info["status"], detail))
+        if report["gsd"]:
+            for g in report["gsd"]:
+                print("%-9s %-12s %s (%s, found on disk)" % ("gsd-core", "installed", g["version"] or
+                                                              "version unknown", g["form"]))
+        else:
+            print("%-9s %-12s" % ("gsd-core", "missing"))
+        for line in report["warnings"]:
+            print("WARNING: " + line)
+        for line in report["problems"]:
+            print("PROBLEM: " + line)
+        print("RESULT: %s" % ("READY" if not report["problems"] else "NOT READY"))
+    return 0 if not report["problems"] else 1
+
+
+# ----------------------------------------------------------------------------- specification repository
+
+def template_block():
+    text = read_text(os.path.join(TEMPLATES_DIR, "CLAUDE.md"))
+    return _managed_block(text)
+
+
+def _managed_block(text):
+    start, end = text.find(SPEC_BLOCK_BEGIN), text.find(SPEC_BLOCK_END)
+    if start < 0 or end < start:
+        return None
+    return text[start:end + len(SPEC_BLOCK_END)].strip()
+
+
+def doc_record(spec, kind):
+    """Read docs/<kind>/IMPORTED.md: the status and the rows that spech wrote."""
+    path = os.path.join(spec, "docs", kind, DOC_RECORD)
+    if not os.path.isfile(path):
+        return {"status": "unanswered", "rows": {}}
+    text = read_text(path)
+    status = re.search(r"^- \*\*Status:\*\* (\w+)", text, re.M)
+    rows = {}
+    for rel, origin, digest, date in re.findall(r"^\| `(.+?)` \| `(.+?)` \| `([0-9a-f]{64})` \| (\S+) \|$",
+                                                text, re.M):
+        rows[rel] = {"origin": origin, "sha256": digest, "imported": date}
+    return {"status": status.group(1) if status else "unanswered", "rows": rows}
+
+
+def write_doc_record(spec, kind, status, rows):
+    words = {"imported": "The documents below were copied here as inputs.",
+             "none": "The owner said that there are no such documents.",
+             "deferred": "The owner will name the source of these documents later."}
+    lines = ["# Imported documents: %s" % DOC_TITLES[kind], "",
+             "Written by `spech import-docs`. Do not edit by hand.", "",
+             "- **Status:** %s" % status, "- **Updated:** %s" % today(), "", words[status],
+             "An imported document is an input. Copying it does not change its status: an ADR is not accepted "
+             "and a requirement is not part of the baseline because it was copied.", ""]
+    if rows:
+        lines += ["Files in this directory that are not listed here were not imported by spech.", "",
+                  "| File | Origin | SHA-256 | Imported |", "|---|---|---|---|"]
+        for rel in sorted(rows):
+            rec = rows[rel]
+            lines.append("| `%s` | `%s` | `%s` | %s |" % (rel, rec["origin"], rec["sha256"], rec["imported"]))
+        lines.append("")
+    write_text(os.path.join(spec, "docs", kind, DOC_RECORD), "\n".join(lines))
+
+
+def spec_language(spec):
+    path = os.path.join(spec, "openspec", "config.yaml")
+    if not os.path.isfile(path):
+        return None
+    found = re.search(r"^\s*Language:\s*(.+?)\s*$", read_text(path), re.M)
+    return found.group(1) if found else None
+
+
+def spec_store_id(spec):
+    path = os.path.join(spec, ".openspec-store", "store.yaml")
+    if not os.path.isfile(path):
+        return None
+    found = re.search(r"^id:\s*['\"]?([^'\"\s]+)['\"]?\s*$", read_text(path), re.M)
+    return found.group(1) if found else None
+
+
+def check_spec(spec):
+    """Inspect a specification repository. Reads only; reports what /spech:init still has to do."""
+    report = {"exists": os.path.isdir(spec), "git": "none", "openspec": {}, "directories": {},
+              "claude_md": "missing", "docs": {}, "language": None, "store_id": None, "missing": [], "notes": []}
+    if not report["exists"]:
+        report["missing"].append("directory")
+        report["initialized"] = False
+        return report
+    report["git"] = git_state(spec)
+    if report["git"] != "own":
+        report["missing"].append("git")
+    for part in OPENSPEC_PARTS:
+        full = os.path.join(spec, part)
+        ok = os.path.isfile(full) if part.endswith(".yaml") else os.path.isdir(full)
+        report["openspec"][part] = ok
+        if not ok:
+            report["missing"].append("openspec:" + part)
+    for sub in SPEC_DIRS:
+        ok = os.path.isdir(os.path.join(spec, sub))
+        report["directories"][sub] = ok
+        if not ok:
+            report["missing"].append("directory:" + sub)
+    claude = os.path.join(spec, "CLAUDE.md")
+    if os.path.isfile(claude):
+        block = _managed_block(read_text(claude))
+        if block is None:
+            report["claude_md"] = "no-managed-block"
+            report["notes"].append("CLAUDE.md has no SPECH managed block; propose an additive merge")
+        elif block == template_block():
+            report["claude_md"] = "current"
+        else:
+            report["claude_md"] = "differs"
+            report["notes"].append("the SPECH managed block of CLAUDE.md differs from the plugin template; "
+                                   "show a diff and ask before changing it")
+    else:
+        report["missing"].append("claude-md")
+    for kind in DOC_KINDS:
+        status = doc_record(spec, kind)["status"]
+        report["docs"][kind] = status
+        if status == "unanswered":
+            report["missing"].append("docs:" + kind)
+    report["language"] = spec_language(spec)
+    report["store_id"] = spec_store_id(spec)
+    report["initialized"] = not report["missing"]
+    return report
+
+
+def cmd_check_spec(args):
+    spec = resolve(args.root, args.path)
+    report = check_spec(spec)
+    report["path"] = shown(args.root, spec)
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print("Specification repository: %s" % report["path"])
+        if not report["exists"]:
+            print("  the directory does not exist")
+        else:
+            print("  git: %s" % {"own": "its own repository", "nested": "inside another repository",
+                                 "none": "not a Git repository"}[report["git"]])
+            for part, ok in report["openspec"].items():
+                print("  %-22s %s" % (part, "present" if ok else "MISSING"))
+            for sub, ok in report["directories"].items():
+                print("  %-22s %s" % (sub + "/", "present" if ok else "MISSING"))
+            print("  %-22s %s" % ("CLAUDE.md", report["claude_md"]))
+            for kind in DOC_KINDS:
+                print("  %-22s %s" % ("docs/%s record" % kind, report["docs"][kind]))
+            if report["language"]:
+                print("  language: %s" % report["language"])
+            if report["store_id"]:
+                print("  store id: %s" % report["store_id"])
+        for line in report["notes"]:
+            print("NOTE: " + line)
+        print("RESULT: %s" % ("INITIALIZED" if report["initialized"] else
+                              "NOT INITIALIZED (%s)" % ", ".join(report["missing"])))
+    return 0 if report["initialized"] else 1
+
+
+def _walk_docs(base):
+    for current, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+        for name in sorted(files):
+            yield os.path.join(current, name)
+
+
+def cmd_find_docs(args):
+    """List directories of a repository that look like ADRs or system requirements (candidates only)."""
+    base = resolve(args.root, args.path)
+    if not os.path.isdir(base):
+        raise SpechError("%s is not a directory" % base)
+    result = {kind: [] for kind in DOC_KINDS}
+    for current, dirs, _files in os.walk(base):
+        depth = os.path.relpath(current, base).count(os.sep) + (0 if current == base else 1)
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+        if depth >= 4:
+            dirs[:] = []
+        for d in list(dirs):
+            for kind in DOC_KINDS:
+                if d.lower() in DOC_HINTS[kind]:
+                    full = os.path.join(current, d)
+                    count = sum(1 for f in _walk_docs(full) if f.lower().endswith((".md", ".markdown", ".adoc",
+                                                                                  ".rst", ".txt", ".pdf")))
+                    if count:
+                        result[kind].append({"path": os.path.relpath(full, base), "documents": count})
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def _origin(file_path):
+    """Where a document came from: `repository@SHA:path`, never an absolute path."""
+    real = os.path.realpath(file_path)
+    top = git_toplevel(os.path.dirname(real))
+    if top is None:
+        return "external:%s" % os.path.basename(real)
+    rel = os.path.relpath(real, top).replace(os.sep, "/")
+    rc, head, _ = git_ro(top, "rev-parse", "HEAD")
+    if rc != 0:
+        return "%s@no-commit:%s" % (os.path.basename(top), rel)
+    _, status, _ = git_ro(top, "status", "--porcelain", "--", rel)
+    return "%s@%s:%s%s" % (os.path.basename(top), head.strip(), rel, " (uncommitted)" if status.strip() else "")
+
+
+def _is_secret_like(name):
+    low = name.lower()
+    return any(fnmatch.fnmatch(low, pat) for pat in SECRET_PATTERNS)
+
+
+def cmd_import_docs(args):
+    root = args.root
+    spec = _resolve_spec(root, args.spec)
+    kind = args.kind
+    if not os.path.isdir(spec):
+        raise SpechError("the specification repository %s does not exist; run /spech:init first" % spec)
+    record = doc_record(spec, kind)
+    if args.none or args.later:
+        if args.paths or (args.none and args.later):
+            raise SpechError("use exactly one of: paths, --none, --later")
+        if record["rows"]:
+            raise SpechError("docs/%s already holds %d imported document(s); the record cannot be set to "
+                             "`%s`" % (kind, len(record["rows"]), "none" if args.none else "deferred"))
+        write_doc_record(spec, kind, "none" if args.none else "deferred", {})
+        print("Recorded for docs/%s: %s" % (kind, "the owner said there are none" if args.none
+                                            else "the owner will name them later"))
+        return 0
+    if not args.paths:
+        raise SpechError("give at least one file or directory, or --none, or --later")
+    dest = os.path.join(spec, "docs", kind)
+    planned, skipped = [], []
+    for raw in args.paths:
+        src = resolve(root, raw)
+        if inside(dest, src):
+            raise SpechError("%s is already inside docs/%s" % (src, kind))
+        if os.path.isfile(src):
+            files = [(src, os.path.basename(src))]
+        elif os.path.isdir(src):
+            files = [(f, os.path.relpath(f, src)) for f in _walk_docs(src)]
+        else:
+            raise SpechError("%s does not exist" % src)
+        for full, rel in files:
+            name = os.path.basename(full)
+            if name.startswith(".") or _is_secret_like(name):
+                skipped.append((rel, "looks like a secret or hidden file"))
+            elif os.path.islink(full) or not os.path.isfile(full):
+                skipped.append((rel, "not a regular file"))
+            elif os.path.getsize(full) > MAX_DOC_BYTES:
+                skipped.append((rel, "larger than %d MB" % (MAX_DOC_BYTES >> 20)))
+            elif rel.replace(os.sep, "/") == DOC_RECORD:
+                skipped.append((rel, "reserved name"))
+            else:
+                planned.append((full, rel.replace(os.sep, "/")))
+    seen, conflicts = {}, []
+    for full, rel in planned:
+        digest = sha256_file(full)
+        if rel in seen and seen[rel][1] != digest:
+            conflicts.append("%s: two different inputs map to this name" % rel)
+        seen[rel] = (full, digest)
+        target = os.path.join(dest, rel)
+        if os.path.exists(target) and sha256_file(target) != digest:
+            conflicts.append("%s: a different file with this name is already in docs/%s" % (rel, kind))
+    if conflicts:
+        for line in conflicts:
+            print("CONFLICT " + line, file=sys.stderr)
+        raise SpechError("nothing was copied; resolve the conflicts above")
+    if not seen:
+        for rel, why in skipped:
+            print("SKIPPED %s: %s" % (rel, why))
+        raise SpechError("no document to import was found in the given paths; nothing was recorded")
+    rows = record["rows"]
+    copied = 0
+    for rel, (full, digest) in sorted(seen.items()):
+        target = os.path.join(dest, rel)
+        if not os.path.exists(target):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(full, target)
+            copied += 1
+        if rel not in rows or rows[rel]["sha256"] != digest:
+            rows[rel] = {"origin": _origin(full), "sha256": digest, "imported": today()}
+    write_doc_record(spec, kind, "imported", rows)
+    for rel, why in skipped:
+        print("SKIPPED %s: %s" % (rel, why))
+    print("Imported %d file(s) into %s (%d new); %d skipped"
+          % (len(seen), shown(root, dest), copied, len(skipped)))
+    return 0
+
+
+# ----------------------------------------------------------------------------- bootstrap workspace
+
+def _resolve_spec(root, raw=None):
+    """The specification repository: --spec, else the workspace configuration, else ./product-spec."""
+    if raw:
+        return resolve(root, raw)
+    cfg = load_config(root, required=False)
+    return os.path.realpath(spec_abs(root, cfg) if cfg else os.path.join(root, DEFAULT_SPEC_DIR))
+
+
+def _looks_like_spec(path):
+    return os.path.isfile(os.path.join(path, "openspec", "config.yaml"))
+
+
+def _language_name(value):
+    return LANGUAGES.get(value.strip().lower(), value.strip())
+
+
+def cmd_workspace(args):
+    """Record the bootstrap workspace (the product directory) in .spech/config.json."""
+    root = os.path.realpath(args.root)
+    cfg = load_config(root, required=False)
+    if _looks_like_spec(root):
+        raise SpechError("the current directory is a specification repository. The bootstrap runs from the "
+                         "product directory that contains it and the source repositories: start Claude Code "
+                         "there and run /spech:bootstrap again")
+    spec = resolve(root, args.spec) if args.spec else os.path.realpath(
+        spec_abs(root, cfg) if cfg else os.path.join(root, DEFAULT_SPEC_DIR))
+    if not inside(root, spec) or spec == root:
+        raise SpechError("the specification repository %s must lie inside the product directory %s"
+                         % (spec, root))
+    state = check_spec(spec)
+    if not state["initialized"]:
+        raise SpechError("the specification repository %s is not initialized (%s); run /spech:init first"
+                         % (shown(root, spec), ", ".join(state["missing"])))
+    spec_dir = os.path.relpath(spec, root)
+    store_id = args.store_id or (cfg or {}).get("store_id") or state["store_id"] or os.path.basename(spec)
+    if not NAME_RE.match(store_id):
+        raise SpechError("store id %r must match %s; pass --store-id" % (store_id, NAME_RE.pattern))
+    if state["store_id"] and state["store_id"] != store_id:
+        raise SpechError("the specification repository is already the store %r; it cannot be recorded as %r"
+                         % (state["store_id"], store_id))
+    language = _language_name(args.language or (cfg or {}).get("language") or state["language"] or "English")
+    report = preflight(root)
+    tools = {"git": report["git"]["version"], "node": report["node"]["version"],
+             "openspec": report["openspec"]["version"], "gsd": report["gsd"], "python": report["python"]}
+    if cfg is None:
+        cfg = {"schema": 1, "created": today(), "spec_dir": spec_dir, "store_id": store_id,
+               "language": language, "store": {"status": "pending"}, "sources": []}
+        created = True
+    else:
+        for key, new in (("spec_dir", spec_dir), ("store_id", store_id)):
+            if cfg[key] != new:
+                raise SpechError("%s is already %r in this workspace and cannot be changed to %r"
+                                 % (key, cfg[key], new))
+        cfg["language"] = language
+        created = False
+    cfg["tools"] = tools
+    save_config(root, cfg)
+    print("%s %s (specification repository %s, store id %s, language %s)"
+          % ("Created" if created else "Updated", os.path.join(STATE_DIR, CONFIG_NAME), spec_dir, store_id,
+             language))
+    return 0
+
+
+def cmd_workspace_git(args):
+    """Make the product directory a Git repository for GSD planning commits (only on the user's word)."""
+    root = args.root
+    cfg = load_config(root)
+    state = git_state(root)
+    if state == "nested":
+        raise SpechError("the product directory is inside another Git repository; this needs the owner's decision")
+    if state == "none":
+        rc, _, err = run(["git", "init", "-q", "-b", "main", root])
+        if rc != 0:
+            raise SpechError("git init failed: %s" % err.strip())
+        print("Initialized a Git repository in the product directory")
+    ignore = os.path.join(root, ".gitignore")
+    if not os.path.exists(ignore):
+        write_text(ignore, "# spech bootstrap workspace: only planning state and rules are tracked here.\n"
+                           "# The specification repository (%s/) has its own Git; source repositories are "
+                           "never tracked.\n/*\n!/.gitignore\n!/.planning/\n!/.spech/\n!/CLAUDE.md\n"
+                   % cfg["spec_dir"])
+        print("Wrote .gitignore (tracks .planning/, .spech/, CLAUDE.md only)")
+    else:
+        rc, _, _ = git_ro(root, "check-ignore", "-q", cfg["spec_dir"] + "/x")
+        if rc != 0:
+            print("WARNING: .gitignore exists and does not ignore %s/; add it, the specification repository "
+                  "has its own Git" % cfg["spec_dir"])
+    return 0
+
+
+def _snapshot(path):
+    rc, head, err = git_ro(path, "rev-parse", "HEAD")
+    if rc != 0:
+        raise SpechError("%s has no commit yet (git rev-parse HEAD: %s)" % (path, err.strip()))
+    _, branch, _ = git_ro(path, "rev-parse", "--abbrev-ref", "HEAD")
+    _, status, _ = git_ro(path, "status", "--porcelain")
+    rc, remote, _ = git_ro(path, "remote", "get-url", "origin")
+    remote = re.sub(r"(?<=://)[^/@\s]+@", "", remote.strip()) if rc == 0 and remote.strip() else None
+    return {"head": head.strip(), "branch": branch.strip(), "dirty": bool(status.strip()),
+            "status_sha256": sha256_text(status), "remote": remote}
+
+
+def cmd_add_source(args):
+    root = os.path.realpath(args.root)
+    cfg = load_config(root)
+    path = resolve(root, args.path)
+    if not os.path.isdir(path):
+        raise SpechError("%s is not a directory" % path)
+    top = git_toplevel(path)
+    if top is None:
+        raise SpechError("%s is not a Git repository; evidence needs a commit SHA. Ask the owner how to proceed"
+                         % path)
+    if top != path:
+        raise SpechError("%s is inside the repository %s; give the repository root" % (path, top))
+    spec = os.path.realpath(spec_abs(root, cfg))
+    if path == root or inside(path, root):
+        raise SpechError("the product directory must not be the source repository or lie inside it: sources "
+                         "are read-only")
+    if inside(spec, path) or inside(path, spec):
+        raise SpechError("%s overlaps the specification repository %s" % (path, spec))
+    name = args.name or os.path.basename(path)
+    if not NAME_RE.match(name):
+        raise SpechError("source name %r must match %s; pass --name" % (name, NAME_RE.pattern))
+    mode = "new-milestone" if os.path.isfile(os.path.join(root, ".planning", "PROJECT.md")) else "new-project"
+    existing = next((s for s in cfg["sources"] if s["name"] == name), None)
+    if existing:
+        if os.path.realpath(source_abs(root, existing)) != path:
+            raise SpechError("source name %r is already used for %s; pass --name" % (name, existing["path"]))
+        result = {"name": name, "map_path": existing.get("link") or existing["path"], "mode": mode,
+                  "registered": "already", "head": existing["head"], "dirty": existing["dirty"]}
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    if any(os.path.realpath(source_abs(root, s)) == path for s in cfg["sources"]):
+        raise SpechError("%s is already registered under another name" % path)
+    snap = _snapshot(path)
+    link = None
+    if inside(root, path):
+        stored = os.path.relpath(path, root)
+    else:
+        stored = path
+        link = os.path.join("sources", name)
+        link_abs = os.path.join(root, link)
+        if os.path.lexists(link_abs):
+            if os.path.realpath(link_abs) != path:
+                raise SpechError("%s exists and does not point to %s" % (link, path))
+        else:
+            os.makedirs(os.path.dirname(link_abs), exist_ok=True)
+            os.symlink(path, link_abs)
+    entry = {"name": name, "path": stored, "link": link, "added": today()}
+    entry.update(snap)
+    cfg["sources"].append(entry)
+    save_config(root, cfg)
+    result = {"name": name, "map_path": link or stored, "mode": mode, "registered": "new",
+              "head": snap["head"], "dirty": snap["dirty"]}
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_verify_sources(args):
+    root = args.root
+    cfg = load_config(root)
+    if not cfg["sources"]:
+        raise SpechError("no source repository is registered")
+    ok = True
+    for src in cfg["sources"]:
+        path = source_abs(root, src)
+        if git_toplevel(path) is None:
+            print("MISMATCH %s: %s is not available as a Git repository" % (src["name"], src["path"]))
+            ok = False
+            continue
+        now = _snapshot(path)
+        diffs = []
+        if now["head"] != src["head"]:
+            diffs.append("HEAD %s -> %s" % (src["head"][:12], now["head"][:12]))
+        if now["status_sha256"] != src["status_sha256"]:
+            diffs.append("working tree state changed (git status --porcelain differs)")
+        if diffs and args.update:
+            src.update(now)
+            src["snapshot_updated"] = today()
+            print("UPDATED  %s: %s" % (src["name"], "; ".join(diffs)))
+        elif diffs:
+            print("MISMATCH %s: %s" % (src["name"], "; ".join(diffs)))
+            ok = False
+        else:
+            print("MATCH    %s: HEAD %s, %s" % (src["name"], now["head"][:12], "DIRTY" if now["dirty"] else "CLEAN"))
+    if args.update:
+        save_config(root, cfg)
+    print("RESULT: %s" % ("MATCH" if ok else "MISMATCH"))
+    return 0 if ok else 1
+
+
+# ----------------------------------------------------------------------------- OpenSpec store
+
+def _store_plan(root, cfg):
+    spec = os.path.realpath(spec_abs(root, cfg))
+    sid = cfg["store_id"]
+    missing = [part for part in OPENSPEC_PARTS if not os.path.exists(os.path.join(spec, part))]
+    if missing:
+        raise SpechError("%s is not an initialized OpenSpec root (missing %s); run /spech:init first"
+                         % (shown(root, spec), ", ".join(missing)))
+    if git_toplevel(spec) != spec:
+        raise SpechError("%s is not its own Git repository; this needs the owner's decision" % shown(root, spec))
+    existing = spec_store_id(spec)
+    if existing and existing != sid:
+        raise SpechError("%s already names the store %r, expected %r"
+                         % (os.path.join(cfg["spec_dir"], ".openspec-store", "store.yaml"), existing, sid))
+    return {
+        "spec": spec,
+        "store_id": sid,
+        "steps": [["openspec", "store", "register", spec, "--id", sid, "--yes", "--json"]],
+        "verify": [["openspec", "store", "list", "--json"], ["openspec", "store", "doctor", sid]],
+        "note": "registers the existing OpenSpec root as a store; `--yes` lets the CLI create "
+                ".openspec-store/store.yaml when the root has no store identity yet. Compare these commands "
+                "with `openspec store register --help` of the installed version before the first run.",
+    }
+
+
+def _listed_root(output, sid):
+    """The root that `openspec store list --json` reports for a store id, or None."""
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    for store in data.get("stores", []) if isinstance(data, dict) else []:
+        if isinstance(store, dict) and store.get("id") == sid and store.get("root"):
+            return os.path.realpath(store["root"])
+    return None
+
+
+def cmd_store(args):
+    root = args.root
+    cfg = load_config(root)
+    path, version = tool_version("openspec", env=OPENSPEC_ENV)
+    if not path:
+        raise SpechError("OpenSpec CLI is not installed (target profile: npm install -g %s)" % OPENSPEC_PACKAGE)
+    plan = _store_plan(root, cfg)
+    if args.dry_run:
+        print(json.dumps(plan, indent=2))
+        return 0
+    if not (version and version.startswith(TARGET_OPENSPEC)) and not args.force:
+        raise SpechError("OpenSpec %s is not the target profile %sx. Read `openspec store register --help`, "
+                         "compare it with the commands of `spech store --dry-run`, and re-run with --force "
+                         "only when they match and the owner agreed" % (version, TARGET_OPENSPEC[0]))
+    spec, sid = plan["spec"], plan["store_id"]
+    log = ["# %s spech store, openspec %s" % (today(), version)]
+    outputs = {}
+
+    def step(cmd):
+        rc, out, err = run(cmd, cwd=root, env=OPENSPEC_ENV)
+        log.append("$ %s\n%s%s(exit %d)" % (" ".join(cmd), out, err, rc))
+        outputs[tuple(cmd)] = out
+        return rc
+
+    def finish(error=None):
+        os.makedirs(os.path.join(root, STATE_DIR), exist_ok=True)
+        with open(state_path(root, STORE_LOG), "a", encoding="utf-8") as fh:
+            fh.write("\n".join(log) + "\n\n")
+        if error:
+            raise SpechError("%s. See %s. Do not improvise other store commands; ask the owner"
+                             % (error, os.path.join(STATE_DIR, STORE_LOG)))
+
+    for cmd in plan["steps"]:
+        if step(cmd) != 0:
+            finish("`%s` failed" % " ".join(cmd))
+    for cmd in plan["verify"]:
+        if step(cmd) != 0:
+            finish("verification `%s` failed" % " ".join(cmd))
+    listed = _listed_root(outputs[tuple(plan["verify"][0])], sid)
+    if listed != spec:
+        finish("`openspec store list --json` reports the root %s for the store %s, expected %s"
+               % (listed, sid, spec))
+    marker = spec_store_id(spec)
+    if marker != sid:
+        finish("%s names the store %r, expected %r"
+               % (os.path.join(cfg["spec_dir"], ".openspec-store", "store.yaml"), marker, sid))
+    cfg["store"] = {"status": "ready", "verified": today(), "openspec": version}
+    save_config(root, cfg)
+    finish()
+    print("Store %s is registered at %s. Transcript: %s"
+          % (sid, cfg["spec_dir"], os.path.join(STATE_DIR, STORE_LOG)))
+    print("Commit the store identity in the specification repository: git -C %s add -- .openspec-store && "
+          "git -C %s commit -m \"chore: register OpenSpec store %s\" -- .openspec-store"
+          % (cfg["spec_dir"], cfg["spec_dir"], sid))
+    return 0
+
+
+# ----------------------------------------------------------------------------- status
+
+def _status(root, spec_arg=None):
+    cfg = load_config(root, required=False)
+    project = os.path.isfile(os.path.join(root, ".planning", "PROJECT.md"))
+    spec = _resolve_spec(root, spec_arg)
+    status = {"workspace": cfg is not None, "gsd_project": project, "product_git": git_state(root),
+              "mode_for_next_source": "new-milestone" if project else "new-project", "problems": []}
+    if _looks_like_spec(root):
+        status["problems"].append("the current directory is a specification repository; the bootstrap runs "
+                                  "from the product directory that contains it and the source repositories")
+    elif not inside(root, spec) or spec == root:
+        status["problems"].append("the specification repository %s is not inside the product directory" % spec)
+    state = check_spec(spec)
+    status["spec"] = {"path": shown(root, spec), "initialized": state["initialized"], "missing": state["missing"],
+                      "notes": state["notes"], "docs": state["docs"], "language": state["language"],
+                      "store_id": state["store_id"], "claude_md": state["claude_md"]}
+    if cfg:
+        status["language"] = cfg["language"]
+        status["store"] = {"id": cfg["store_id"], "status": cfg["store"].get("status", "pending")}
+        status["sources"] = [{"name": s["name"], "path": s.get("link") or s["path"], "head": s["head"],
+                              "dirty": s["dirty"]} for s in cfg["sources"]]
+    else:
+        status["sources"] = []
+    if status["problems"]:
+        status["next"] = "stop"
+    elif not state["initialized"]:
+        status["next"] = "init"
+    else:
+        status["next"] = "bootstrap"
+    return status
+
+
+def cmd_status(args):
+    status = _status(args.root, args.spec)
+    if args.json:
+        print(json.dumps(status, indent=2, sort_keys=True))
+        return 0
+    spec = status["spec"]
+    print("Specification repository: %s (%s)" % (spec["path"], "initialized" if spec["initialized"]
+                                                 else "not initialized: " + ", ".join(spec["missing"])))
+    print("Documents: ADR %s, system requirements %s" % (spec["docs"].get("adr", "unanswered"),
+                                                         spec["docs"].get("system", "unanswered")))
+    print("Bootstrap workspace: %s" % ("recorded" if status["workspace"] else "not recorded"))
+    if status["workspace"]:
+        print("Language: %s; store %s (%s)" % (status["language"], status["store"]["id"], status["store"]["status"]))
+    print("GSD project: %s" % ("exists" if status["gsd_project"] else "not created"))
+    for src in status["sources"]:
+        print("Source %s: %s @ %s%s" % (src["name"], src["path"], src["head"][:12], " DIRTY" if src["dirty"] else ""))
+    for line in status["problems"]:
+        print("PROBLEM: " + line)
+    print("Next: %s" % {"stop": "resolve the problem above", "init": "/spech:init",
+                        "bootstrap": "/spech:bootstrap <repository path>"}[status["next"]])
+    return 0
+
+
+# ----------------------------------------------------------------------------- pipeline and templates
+
+def load_pipeline():
+    return json.loads(read_text(os.path.join(BOOTSTRAP_DIR, "pipeline.json")))
+
+
+def _stage(pipeline, stage_id):
+    return next(s for s in pipeline["stages"] if s["id"] == stage_id)
+
+
+def roadmap_contract(pipeline, language_name):
+    out = []
+    for phase in pipeline["phases"]:
+        stage = _stage(pipeline, phase["stage"])
+        gate = " - closes with Gate %s" % phase["gate"] if phase.get("gate") else ""
+        out.append("### Phase %d: %s" % (phase["n"], phase["title"]))
+        out.append("")
+        out.append("Stage %s (%s)%s." % (stage["id"], stage["title"], gate))
+        out.append("")
+        out.append("**Goal:** " + phase["goal"].replace("{language}", language_name))
+        out.append("")
+        out.append("**Requirements:**")
+        out.append("")
+        for req in phase["requirements"]:
+            out.append("- **%s**: %s" % (req["id"], req["text"].replace("{language}", language_name)))
+        out.append("")
+        out.append("**Outputs:** " + ", ".join("`%s`" % o for o in phase["outputs"]))
+        out.append("")
+    return "\n".join(out).rstrip()
+
+
+def sources_table(sources):
+    if not sources:
+        return "_No source repository is registered._"
+    lines = ["| Name | Path in the product directory | Branch | HEAD | State | Remote |", "|---|---|---|---|---|---|"]
+    for s in sources:
+        lines.append("| `%s` | `%s` | `%s` | `%s` | %s | %s |" % (
+            s["name"], s.get("link") or s["path"], s["branch"], s["head"],
+            "DIRTY" if s["dirty"] else "CLEAN", "`%s`" % s["remote"] if s.get("remote") else "none"))
+    return "\n".join(lines)
+
+
+def _docs_state(spec):
+    words = {"imported": "imported by spech (see `IMPORTED.md` in the directory)",
+             "none": "the owner said there are none",
+             "deferred": "the owner will name the source later - record a blocker and an open question",
+             "unanswered": "the owner has not answered yet - record a blocker and an open question"}
+    return "\n".join("- `docs/%s/`: %s" % (kind, words.get(doc_record(spec, kind)["status"], words["unanswered"]))
+                     for kind in DOC_KINDS)
+
+
+def render(template_name, values):
+    text = read_text(os.path.join(BOOTSTRAP_DIR, template_name))
+    for key, value in values.items():
+        text = text.replace("{{%s}}" % key, value)
+    left = sorted(set(re.findall(r"\{\{[A-Z_]+\}\}", text)))
+    if left:
+        raise SpechError("template %s has unresolved placeholders: %s" % (template_name, ", ".join(left)))
+    return text
+
+
+def _values(root, cfg, new_names=()):
+    pipeline = load_pipeline()
+    language = cfg["language"]
+    gsd = ", ".join("%s (%s)" % (g.get("version") or "unknown", g["form"]) for g in cfg["tools"].get("gsd", []))
+    new = [s for s in cfg["sources"] if s["name"] in new_names]
+    old = [s for s in cfg["sources"] if s["name"] not in new_names]
+    requirement_count = sum(len(p["requirements"]) for p in pipeline["phases"])
+    docs_state = _docs_state(spec_abs(root, cfg))
+    return {
+        "SPEC_DIR": cfg["spec_dir"],
+        "STORE_ID": cfg["store_id"],
+        "LANGUAGE": language,
+        "DATE": today(),
+        "SOURCES_TABLE": sources_table(cfg["sources"]),
+        "SOURCE_NAMES": ", ".join("`%s`" % s["name"] for s in cfg["sources"]) or "none",
+        "NEW_SOURCES_TABLE": sources_table(new),
+        "NEW_SOURCE_NAMES": ", ".join("`%s`" % s["name"] for s in new) or "none",
+        "EXISTING_SOURCES_TABLE": sources_table(old),
+        "DOCS_STATE": docs_state,
+        "DOCS_STATE_NESTED": "\n".join("  " + line for line in docs_state.splitlines()),
+        "OPENSPEC_VERSION": cfg["tools"].get("openspec") or "unknown",
+        "GSD_VERSION": gsd or "unknown",
+        "ROADMAP_CONTRACT": roadmap_contract(pipeline, language),
+        "PHASE_COUNT": str(len(pipeline["phases"])),
+        "REQUIREMENT_COUNT": str(requirement_count),
+        "PHASE_TITLES": "; ".join("%d. %s" % (p["n"], p["title"]) for p in pipeline["phases"]),
+    }
+
+
+def _ensure_rules_import(root):
+    nested = os.path.join(root, ".claude", "CLAUDE.md")
+    top = os.path.join(root, "CLAUDE.md")
+    if os.path.isfile(nested) and not os.path.isfile(top):
+        target, rel = nested, "../" + STATE_DIR
+    else:
+        target, rel = top, STATE_DIR
+    block = "%s\n@%s/RULES.md\n%s\n" % (RULES_BLOCK_BEGIN, rel, RULES_BLOCK_END)
+    if not os.path.isfile(target):
+        write_text(target, "# Bootstrap workspace rules\n\n" + block)
+        return os.path.relpath(target, root), "created"
+    text = read_text(target)
+    if RULES_BLOCK_BEGIN in text:
+        return os.path.relpath(target, root), "unchanged"
+    write_text(target, text.rstrip("\n") + "\n\n" + block)
+    return os.path.relpath(target, root), "updated"
+
+
+def cmd_render(args):
+    root = args.root
+    cfg = load_config(root)
+    if not cfg["sources"]:
+        raise SpechError("register a source repository first: spech add-source <path>")
+    names = [s["name"] for s in cfg["sources"]]
+    if args.what == "mission":
+        out = state_path(root, "MISSION.md")
+        write_text(out, render("MISSION.md", _values(root, cfg)))
+    elif args.what == "milestone":
+        unknown = [n for n in args.source if n not in names]
+        if unknown or not args.source:
+            raise SpechError("pass --source with registered names (%s)" % ", ".join(names))
+        if not os.path.isfile(os.path.join(root, ".planning", "PROJECT.md")):
+            raise SpechError("there is no GSD project yet (.planning/PROJECT.md); use `spech render mission`")
+        out = os.path.join(root, ".planning", "MILESTONE-CONTEXT.md")
+        write_text(out, render("MILESTONE-CONTEXT.md", _values(root, cfg, set(args.source))))
+    else:
+        out = state_path(root, "RULES.md")
+        write_text(out, render("RULES.md", _values(root, cfg)))
+        target, state = _ensure_rules_import(root)
+        print("Rules import in %s: %s" % (target, state))
+    print("Wrote %s" % os.path.relpath(out, root))
+    return 0
+
+
+PHASE_RE = re.compile(r"^#{2,4}\s+Phase\s+(\d+(?:\.\d+)?)\s*[:.—-]\s*(.+?)\s*$", re.M)
+
+
+def _norm_title(title):
+    title = re.sub(r"[*_`]", "", title).lower().replace("&", "and")
+    return re.sub(r"[^a-z0-9]+", " ", title).strip()
+
+
+def cmd_verify_roadmap(args):
+    root = args.root
+    pipeline = load_pipeline()
+    roadmap_path = os.path.join(root, ".planning", "ROADMAP.md")
+    if not os.path.isfile(roadmap_path):
+        raise SpechError(".planning/ROADMAP.md does not exist yet")
+    phases, seen = [], set()
+    for number, title in PHASE_RE.findall(read_text(roadmap_path)):
+        if number not in seen:
+            seen.add(number)
+            phases.append((number, title))
+    expected = [p["title"] for p in pipeline["phases"]]
+    problems = []
+    tail = phases[-len(expected):] if args.mode == "milestone" else phases
+    if len(tail) != len(expected):
+        problems.append("expected %d phases, the roadmap has %d: %s"
+                        % (len(expected), len(tail), "; ".join("%s %s" % p for p in tail) or "none"))
+    else:
+        for (number, title), want in zip(tail, expected):
+            if not _norm_title(title).startswith(_norm_title(want)):
+                problems.append("phase %s is %r, expected %r" % (number, title, want))
+    if args.mode == "project":
+        req_path = os.path.join(root, ".planning", "REQUIREMENTS.md")
+        text = read_text(req_path) if os.path.isfile(req_path) else ""
+        if not text:
+            problems.append(".planning/REQUIREMENTS.md does not exist")
+        for phase in pipeline["phases"]:
+            for req in phase["requirements"]:
+                if not re.search(r"(?<![A-Z0-9-])%s(?![0-9])" % re.escape(req["id"]), text):
+                    problems.append("requirement %s is missing from REQUIREMENTS.md" % req["id"])
+    for line in problems:
+        print("DEVIATION: " + line)
+    print("RESULT: %s" % ("CONFORMS" if not problems else "DEVIATES"))
+    return 0 if not problems else 1
+
+
+# ----------------------------------------------------------------------------- cli
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="spech", description=__doc__.split("\n\n")[0])
+    parser.add_argument("--root", default=os.getcwd(), help="product directory (default: current directory)")
+    parser.add_argument("--version", action="version", version="spech " + VERSION)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("preflight", help="check git, Node.js, OpenSpec CLI and GSD Core; write nothing")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_preflight)
+
+    p = sub.add_parser("check-spec", help="inspect a specification repository; write nothing")
+    p.add_argument("path", nargs="?", default=".", help="specification repository (default: current directory)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_check_spec)
+
+    p = sub.add_parser("find-docs", help="list directories that look like ADRs or system requirements")
+    p.add_argument("path")
+    p.set_defaults(func=cmd_find_docs)
+
+    p = sub.add_parser("import-docs", help="copy ADRs or system requirements into the specification repository")
+    p.add_argument("--spec", help="specification repository (default: the workspace one, or ./product-spec)")
+    p.add_argument("--kind", required=True, choices=DOC_KINDS)
+    p.add_argument("--none", action="store_true", help="record that the owner said there are none")
+    p.add_argument("--later", action="store_true", help="record that the owner will name them later")
+    p.add_argument("paths", nargs="*")
+    p.set_defaults(func=cmd_import_docs)
+
+    p = sub.add_parser("workspace", help="record the bootstrap workspace in .spech/config.json")
+    p.add_argument("--spec", help="specification repository inside the product directory (default: product-spec)")
+    p.add_argument("--store-id", help="OpenSpec store id (default: the directory name of the repository)")
+    p.add_argument("--language", help="language of requirements and stories, e.g. English or ru")
+    p.set_defaults(func=cmd_workspace)
+
+    p = sub.add_parser("workspace-git", help="make the product directory a Git repository with an allowlist "
+                                             ".gitignore")
+    p.set_defaults(func=cmd_workspace_git)
+
+    p = sub.add_parser("add-source", help="register a source repository and snapshot its state")
+    p.add_argument("path")
+    p.add_argument("--name", help="short name (default: the directory name)")
+    p.set_defaults(func=cmd_add_source)
+
+    p = sub.add_parser("verify-sources", help="check that no source repository changed since its snapshot")
+    p.add_argument("--update", action="store_true", help="accept the current state as the new snapshot")
+    p.set_defaults(func=cmd_verify_sources)
+
+    p = sub.add_parser("store", help="register the specification repository as an OpenSpec store and verify it")
+    p.add_argument("--dry-run", action="store_true", help="print the plan, run nothing")
+    p.add_argument("--force", action="store_true", help="run on an OpenSpec version outside the target profile")
+    p.set_defaults(func=cmd_store)
+
+    p = sub.add_parser("status", help="show what is done and what is next")
+    p.add_argument("--spec", help="specification repository (default: the workspace one, or ./product-spec)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("render", help="render the mission, the milestone context or the workspace rules")
+    p.add_argument("what", choices=("mission", "milestone", "rules"))
+    p.add_argument("--source", action="append", default=[], help="newly added source (milestone only)")
+    p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("verify-roadmap", help="check that the GSD roadmap follows the fixed pipeline")
+    p.add_argument("--mode", choices=("project", "milestone"), default="project")
+    p.set_defaults(func=cmd_verify_roadmap)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    args.root = os.path.abspath(args.root)
+    try:
+        return args.func(args)
+    except SpechError as exc:
+        print("ERROR: %s" % exc, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
