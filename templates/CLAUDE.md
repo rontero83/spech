@@ -10,6 +10,7 @@ product-spec/
 ├── CLAUDE.md
 ├── bootstrap/                  # Initial discovery and baseline inputs
 ├── docs/adr/                   # Architecture decision records
+├── docs/system/                # System requirements, architecture documents and system maps
 ├── user-stories/               # Current product-level user behavior references
 ├── uat/                        # Current product-level acceptance specifications
 └── openspec/
@@ -30,7 +31,15 @@ product-spec/
 
 The root `uat/` contains product-level acceptance specifications; change-local `uats/` contains the proposed acceptance scenarios for a particular change. `bootstrap/` contains initial discovery, reverse-engineering and baseline preparation material; it is not a competing normative source after the baseline is established.
 
+Files listed in `docs/adr/IMPORTED.md` and `docs/system/IMPORTED.md` were copied in as inputs by `/spech:init` or `/spech:bootstrap`. An imported ADR is not accepted, and an imported requirement is not normative, merely because it was copied. Do not edit or overwrite imported files.
+
 The parent product directory may contain sibling Git repositories such as `microservice_1/`, `microservice_2/`, `frontend/`, and `db_migrations/`. Each is developed independently. Do not assume a monorepo or a fixed component list.
+
+## Baseline of an existing product
+
+For a product that already has code, the baseline is reconstructed by `/spech:bootstrap`. It runs from the parent product directory, not from this repository, as a GSD Core project whose state stays in that directory. It fills `bootstrap/` with evidence taken from the source repositories, then `openspec/specs/` with the requirements that the owner approved, then the product-level `user-stories/` and `uat/`.
+
+A baseline produced this way carries stable identifiers: requirement headers start with `REQ-<DOMAIN>-NNN`, scenario headers with `SC-<DOMAIN>-NNN-NN`, product-level stories are `US-<DOMAIN>-NNN` and acceptance cases `UAT-<DOMAIN>-NNN`. A change keeps these identifiers and continues their numbering; a number is never reused.
 
 ## Requirements authority
 
@@ -59,5 +68,5 @@ Report contradictions and missing requirements. Do not guess or use a derived do
 - Do not use `/openspec-apply-change` to implement application code here. Applying implementation tasks is not the same as synchronizing baseline specifications.
 - Do not generate `GSD-INPUT.md`, initialize GSD state here, create unapproved changes, or archive an unaccepted change.
 - Preserve existing tasks, manual edits, checkboxes and evidence. Never mark work complete without verification.
-- Use `/spech:init` to check dependencies and initialize or verify the structure. OpenSpec store registration is optional and not an integration requirement for GSD.
+- Use `/spech:init` to check dependencies and initialize or verify the structure. OpenSpec store registration is optional and not an integration requirement for GSD; `/spech:bootstrap` registers this repository as a store because it runs the CLI from the product directory.
 <!-- SPECH:END -->
