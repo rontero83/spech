@@ -1,6 +1,6 @@
 {
   "name": "spech",
-  "description": "Spec Harness (spech) and the pinned GSD Core release it depends on.",
+  "description": "Spec Harness (spech): specification engineering with OpenSpec and GSD Core.",
   "owner": {
     "name": "rontero83"
   },
@@ -9,16 +9,6 @@
       "name": "spech",
       "source": "./",
       "description": "Specification engineering harness for OpenSpec and GSD Core: initialize the specification repository, bootstrap its baseline from existing source code, derive development and acceptance artifacts from an OpenSpec change."
-    },
-    {
-      "name": "gsd-core",
-      "description": "GSD Core (dependency of spech), pinned to the prebuilt plugin tree of release 1.24.0.",
-      "source": {
-        "source": "github",
-        "repo": "open-gsd/gsd-core",
-        "ref": "plugin",
-        "sha": "b91e0f7f95f8a85d8758444d2c150f52632933d3"
-      }
     }
   ]
 }

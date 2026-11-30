@@ -11,9 +11,9 @@ This is **one GSD project and one continuous process**, not several independent 
 approved its normative **OpenSpec baseline**, then distil **user stories** and **product UAT scenarios**
 from it. The artifacts are a lasting basis for later incremental development, not one-off documentation.
 
-**Working directory.** Claude Code runs in the **product directory** (`PRODUCT_DIR`): the directory that
-contains the specification repository `{{SPEC_DIR}}/` and the source repositories. All paths below are
-relative to it unless they are said to be relative to the specification repository.
+**Working directory.** Claude Code runs at the root of the **specification repository**, and the whole
+bootstrap stays inside it: its GSD state, its tool state and everything it writes. The source repositories
+lie outside and are only read. All paths below are relative to the root of this repository.
 
 ## Source repositories (the scope)
 
@@ -34,16 +34,16 @@ contracts and behaviour **must be checked against the code**.
    migrations, dependencies, branches, index and history. No `git reset`, `checkout`, `clean`, `commit`,
    `push`, `pull`, `fetch`, `stash`, `add` and no generated changes there. No command with side effects.
    Ask for permission before any dynamic experiment or any request to an external system.
-2. **Write zones.** `.planning/` (GSD state), `.spech/` (state of this tool), `{{SPEC_DIR}}/` (the
-   specification repository), the rules file `CLAUDE.md` of the product directory, and - from Phase 4 - the
-   local registration of the OpenSpec store. Do not create an `openspec/` directory in the product directory
-   or in a source repository.
+2. **Write zones.** Only this repository: `.planning/` (GSD state), `.spech/` (state of this tool),
+   `openspec/`, `docs/`, `bootstrap/`, `user-stories/`, `uat/`, and the import of the bootstrap rules in
+   `CLAUDE.md`; plus, from Phase 4, the local registration of the OpenSpec store. Nothing is written outside
+   this repository, and no `openspec/` directory is created in a source repository.
 3. **Implemented does not mean normative.** Behaviour found in code is a candidate requirement. It becomes
    normative only after the owner's explicit approval. Assumptions and defects are never written as approved
    requirements.
 4. **Function first, repository structure second.** A capability, a user journey and a UAT case may cross
    several repositories. Do not write requirements per repository and do not repeat one contract in two places.
-5. **Sources of truth.** ADRs are the accepted architecture decisions; `{{SPEC_DIR}}/openspec/specs/` is the
+5. **Sources of truth.** ADRs are the accepted architecture decisions; `openspec/specs/` is the
    approved behaviour; OpenSpec Changes are proposed future deltas; user stories and UAT are derived, traced
    views. When an ADR and observed behaviour conflict, escalate to the owner; do not choose silently.
 6. **Bootstrap mode.** In this project the agent only investigates and prepares documents. It is not a
@@ -62,38 +62,38 @@ contracts and behaviour **must be checked against the code**.
 ## 1. Layout
 
 ```text
-PRODUCT_DIR/
+<this repository>/              # its own Git repository; the OpenSpec store `{{STORE_ID}}` from Phase 4
 ├── .planning/                  # the single GSD project of the bootstrap
 ├── .spech/                     # configuration, source snapshot, this mission, the rules
-├── CLAUDE.md                   # imports .spech/RULES.md
-├── {{SPEC_DIR}}/               # its own Git repository; the OpenSpec store `{{STORE_ID}}` from Phase 4
-│   ├── CLAUDE.md               # repository instructions installed by /spech:init
-│   ├── .openspec-store/store.yaml   # written when the store is registered (Phase 4)
-│   ├── openspec/
-│   │   ├── config.yaml
-│   │   ├── specs/              # ONLY approved baseline capabilities
-│   │   └── changes/            # for the later incremental SDLC
-│   ├── docs/
-│   │   ├── adr/                # ADR register with statuses; imported ADRs (IMPORTED.md)
-│   │   └── system/             # system map, interfaces, data, events, roles; imported documents
-│   ├── bootstrap/              # stage A: evidence and working registers
-│   │   ├── REPOSITORIES.md  CAPABILITIES.md  JOURNEYS.md
-│   │   ├── EVIDENCE/<capability>/
-│   │   ├── DRAFT-SPECS/<capability>/
-│   │   ├── CONFLICTS.md  DEFECTS.md  OPEN-QUESTIONS.md  APPROVALS.md
-│   │   ├── REVIEWS/
-│   │   └── BOOTSTRAP-REPORT.md
-│   ├── user-stories/           # stage C
-│   │   ├── README.md  STORY-MAP.md  INDEX.md
-│   │   └── stories/<capability>/US-<DOMAIN>-NNN.md
-│   └── uat/                    # stage C
-│       ├── README.md  TEST-STRATEGY.md  TEST-DATA.md  ENVIRONMENT.md  INDEX.md
-│       ├── suites/<journey>/UAT-<DOMAIN>-NNN.md
-│       └── TRACEABILITY.md
-└── <source repositories>       # READ-ONLY
+├── CLAUDE.md                   # repository instructions; imports .spech/RULES.md
+├── .openspec-store/store.yaml  # written when the store is registered (Phase 4)
+├── openspec/
+│   ├── config.yaml
+│   ├── specs/                  # ONLY approved baseline capabilities
+│   └── changes/                # for the later incremental SDLC
+├── docs/
+│   ├── adr/                    # ADR register with statuses; imported ADRs (IMPORTED.md)
+│   └── system/                 # system map, interfaces, data, events, roles; imported documents
+├── bootstrap/                  # stage A: evidence and working registers
+│   ├── REPOSITORIES.md  CAPABILITIES.md  JOURNEYS.md
+│   ├── EVIDENCE/<capability>/
+│   ├── DRAFT-SPECS/<capability>/
+│   ├── CONFLICTS.md  DEFECTS.md  OPEN-QUESTIONS.md  APPROVALS.md
+│   ├── REVIEWS/
+│   └── BOOTSTRAP-REPORT.md
+├── user-stories/               # stage C
+│   ├── README.md  STORY-MAP.md  INDEX.md
+│   └── stories/<capability>/US-<DOMAIN>-NNN.md
+└── uat/                        # stage C
+    ├── README.md  TEST-STRATEGY.md  TEST-DATA.md  ENVIRONMENT.md  INDEX.md
+    ├── suites/<journey>/UAT-<DOMAIN>-NNN.md
+    └── TRACEABILITY.md
+
+<source repository>/            # outside this repository, READ-ONLY
+└── .planning/codebase/         # its codebase map, made there with gsd-map-codebase (navigation only)
 ```
 
-The baseline and everything derived from it live in **one repository**, `{{SPEC_DIR}}/`, so that relative
+The baseline and everything derived from it live in **this one repository**, so that relative
 links between them work. The names `openspec/`, `docs/`, `bootstrap/`, `user-stories/` and `uat/` are fixed
 and are never renamed. Inside documents, paths are written from the root of the specification repository
 (`openspec/specs/...`); no absolute path and no name of the repository directory appears in a document.
@@ -112,23 +112,30 @@ Before this project started, `/spech:init` and `/spech:bootstrap` did the follow
 repeat it.
 
 - Tools were checked: OpenSpec CLI {{OPENSPEC_VERSION}}, GSD Core {{GSD_VERSION}}.
-- `{{SPEC_DIR}}/` is its own Git repository with an initialized OpenSpec root (`openspec/config.yaml`,
-  `openspec/specs/`, `openspec/changes/`), the directories `bootstrap/`, `docs/adr/`, `docs/system/`,
-  `user-stories/`, `uat/`, and the repository instructions `CLAUDE.md`. `spech check-spec {{SPEC_DIR}}`
+- This repository is its own Git repository with an initialized OpenSpec root (`openspec/config.yaml`,
+  `openspec/specs/`, `openspec/changes/`), the OpenSpec skills, the directories `bootstrap/`, `docs/adr/`,
+  `docs/system/`, `user-stories/`, `uat/`, and the repository instructions `CLAUDE.md`. `spech check-spec`
   reports its state. It is **not yet a registered store**: that is the first requirement of Phase 4.
-- The source repositories of the table above were registered and their state was recorded in
-  `.spech/config.json` (HEAD and a hash of `git status --porcelain`). `spech verify-sources` compares the
-  current state with that snapshot: exit 0 and `RESULT: MATCH` mean nothing changed.
+- Every source repository of the table above was checked for a codebase map: it carries its own
+  `.planning/codebase/`, made in that repository with `gsd-map-codebase`. Read these maps to find your way
+  in the code. They are **navigation only, never evidence**. Do not run `gsd-map-codebase` from this
+  repository and do not create or refresh a map in a source repository; if a map is missing or clearly out
+  of date, stop and tell the owner to run `gsd-map-codebase` in that repository.
+- The source repositories were registered and their state was recorded in `.spech/config.json` (HEAD and a
+  hash of `git status --porcelain`). `spech verify-sources` compares the current state with that snapshot:
+  exit 0 and `RESULT: MATCH` mean nothing changed.
 - Existing documents were handled as the owner said:
 {{DOCS_STATE_NESTED}}
-- `.planning/codebase/` holds the map made by `gsd-map-codebase`. It is **navigation only, never evidence**.
 
 Use the help of the **installed** versions of the tools. Never guess a command name or a flag. Run
-`openspec` with `OPENSPEC_TELEMETRY=0 DO_NOT_TRACK=1 OPENSPEC_NO_COMPLETIONS=1 OPENSPEC_NO_UPDATE_CHECK=1`.
-Before Phase 4 the only OpenSpec command of this project is `openspec --version`. From Phase 4 on, run the
-CLI from the product directory with an explicit `--store {{STORE_ID}}`. Never run `openspec init` or
-`openspec update` in this project: `/spech:init` owns the setup of the specification repository. If the CLI
-reports an unknown store, fails, or its global state changes unexpectedly, stop and ask the owner.
+`openspec` from the root of this repository, with
+`OPENSPEC_TELEMETRY=0 DO_NOT_TRACK=1 OPENSPEC_NO_COMPLETIONS=1 OPENSPEC_NO_UPDATE_CHECK=1`. Before Phase 4
+the only OpenSpec command of this project is `openspec --version`. Never run `openspec init` or
+`openspec update` in this project: `/spech:init` owns the setup of the repository. If the CLI reports an
+unknown store, fails, or its global state changes unexpectedly, stop and ask the owner.
+
+If GSD offers to map the codebase of the current directory, decline: this repository holds documents, and
+the maps of the source repositories already exist.
 
 ## 3. Roadmap contract
 
@@ -150,7 +157,8 @@ event channel or no user interface) is closed with the output it names, holding 
 **Orchestration.** Repositories may be studied in parallel by subagents when they work read-only and each
 writes only into its own draft area under `.planning/phases/<phase>/drafts/`. One coordinator normalises
 cross-repository evidence, IDs and final wording. Subagents never produce competing baseline specs for one
-capability. Only the plan executor writes into `{{SPEC_DIR}}/`.
+capability. Only the plan executor writes into `openspec/`, `docs/`, `bootstrap/`, `user-stories/` and
+`uat/`.
 
 **Stage order.** Stage A (phases 1-3) fills `bootstrap/` and `docs/` with facts and proofs. Stage B (phases
 4-5) builds `openspec/` from that evidence. Stage C (phases 6-8) builds `user-stories/` and `uat/` from the
@@ -206,11 +214,11 @@ quote a coverage percentage when the denominator is unknown.
 ## 5. OpenSpec baseline
 
 **The store comes first (SPEC-01).** Run `spech store --dry-run`, compare its commands with
-`openspec store register --help` of the installed version, then run `spech store`. It registers
-`{{SPEC_DIR}}/` as the store `{{STORE_ID}}`, verifies the registration and saves the transcript in
-`.spech/store-setup.log`. Copy the transcript into `bootstrap/BOOTSTRAP-REPORT.md` and commit
-`.openspec-store/` in the specification repository. If `spech store` stops, do not improvise other store
-commands: ask the owner.
+`openspec store register --help` of the installed version, then run `spech store`. It registers this
+repository as the store `{{STORE_ID}}`, so that other directories can address it with
+`--store {{STORE_ID}}`, verifies the registration and saves the transcript in `.spech/store-setup.log`.
+Copy the transcript into `bootstrap/BOOTSTRAP-REPORT.md` and commit `.openspec-store/`. If `spech store`
+stops, do not improvise other store commands: ask the owner.
 
 1. Capabilities follow business domains and have stable kebab-case names. `frontend`, `backend` or `worker`
    are not capabilities just because repositories are called so.
@@ -326,7 +334,7 @@ a source repository.
 
 1. Every source repository is in the inventory with SHA, branch, dirty state and access limits, and was
    studied to the stated depth or is marked as a blocker.
-2. `{{SPEC_DIR}}/` is its own Git repository and the registered store `{{STORE_ID}}`, proven by recorded
+2. This repository is its own Git repository and the registered store `{{STORE_ID}}`, proven by recorded
    command output.
 3. Normative requirements have reviewable evidence and the owner's approval; the baseline is structurally
    valid, with stable IDs.
@@ -340,12 +348,12 @@ a source repository.
 
 ## 11. After the bootstrap
 
-`{{SPEC_DIR}}/` stays the maintained source of truth, and everyday work moves into it (its `CLAUDE.md`
+This repository stays the maintained source of truth, and everyday work continues in it (its `CLAUDE.md`
 describes the workflow): accepted ADR + current baseline -> OpenSpec change (`/openspec-explore`,
 `/openspec-propose`) -> `/spech:derive <change-id>` -> human approval -> implementation with GSD Core in the
 code repository -> UAT and human acceptance -> OpenSpec sync and archive -> updated baseline and regression
 catalogue. When code and specification differ, start a reconciliation; do not rewrite normative
 requirements to fit the code.
 
-Adding another source repository later is a new GSD milestone of this project, started from the product
-directory with `/spech:bootstrap <path>`.
+Adding another source repository later is a new GSD milestone of this project. It is started here with
+`/spech:bootstrap <path>`, after `gsd-map-codebase` was run in that repository.

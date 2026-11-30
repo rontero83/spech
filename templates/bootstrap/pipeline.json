@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "name": "Product Baseline Reconstruction",
   "stages": [
     {
@@ -58,7 +58,7 @@
       "requirements": [
         {
           "id": "GOV-01",
-          "text": "`bootstrap/REPOSITORIES.md` lists every registered source repository with branch, full 40-character HEAD SHA, CLEAN or DIRTY state, remote without credentials, stack, entry points, tests, and the API, database and event schemas found."
+          "text": "`bootstrap/REPOSITORIES.md` lists every registered source repository with branch, full 40-character HEAD SHA, CLEAN or DIRTY state, remote without credentials, the state of its codebase map (`.planning/codebase/`), stack, entry points, tests, and the API, database and event schemas found."
         },
         {
           "id": "GOV-02",
@@ -192,7 +192,7 @@
       "requirements": [
         {
           "id": "SPEC-01",
-          "text": "The specification repository is registered as an OpenSpec store with `spech store`, which runs `openspec store register` and verifies it with `openspec store list` and `openspec store doctor`; the transcript `.spech/store-setup.log` is copied into `bootstrap/BOOTSTRAP-REPORT.md` and `.openspec-store/` is committed in the specification repository. From here on the CLI is run from the product directory only with `--store <store>`."
+          "text": "The specification repository is registered as an OpenSpec store with `spech store`, which runs `openspec store register` and verifies it with `openspec store list` and `openspec store doctor`; the transcript `.spech/store-setup.log` is copied into `bootstrap/BOOTSTRAP-REPORT.md` and `.openspec-store/` is committed in the specification repository. The store id lets other directories address this repository with `--store <store>`."
         },
         {
           "id": "SPEC-02",
@@ -216,7 +216,7 @@
         },
         {
           "id": "SPEC-07",
-          "text": "A structural check of the drafts with the installed OpenSpec CLI - on a scratch copy in a temporary OpenSpec root outside the product directory, removed afterwards, never by moving drafts into `openspec/specs/` - and a separate semantic self-check are done and their actual results recorded; neither is presented as human approval."
+          "text": "A structural check of the drafts with the installed OpenSpec CLI - on a scratch copy in a temporary OpenSpec root outside this repository, removed afterwards, never by moving drafts into `openspec/specs/` - and a separate semantic self-check are done and their actual results recorded; neither is presented as human approval."
         }
       ],
       "outputs": [
@@ -246,7 +246,7 @@
         },
         {
           "id": "APPR-04",
-          "text": "`openspec validate --specs --strict --store <store>` (or the supported equivalent of the installed version) is run from the product directory and its actual result recorded."
+          "text": "`openspec validate --specs --strict` (or the supported equivalent of the installed version) is run at the root of the specification repository and its actual result recorded."
         },
         {
           "id": "APPR-05",
@@ -349,7 +349,7 @@
         },
         {
           "id": "TRACE-03",
-          "text": "A static check of ID uniqueness, link resolution and critical fields, and `openspec validate --all --strict --store <store>`, are done; the record separates what was checked by a script, by an independent agent and by a person."
+          "text": "A static check of ID uniqueness, link resolution and critical fields, and `openspec validate --all --strict`, are done; the record separates what was checked by a script, by an independent agent and by a person."
         },
         {
           "id": "TRACE-04",

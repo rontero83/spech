@@ -1,8 +1,9 @@
 """Tests of bin/spech and of the package layout. Standard library only.
 
 The real OpenSpec CLI is never called: a stub named `openspec` is put first on PATH and PATH is cut down
-to the stub directory plus /usr/bin and /bin. GSD Core is simulated by a VERSION file in a fake config
-directory. Everything happens in a temporary directory.
+to the stub directory plus /usr/bin and /bin. GSD Core is simulated by a VERSION file and skill files in a
+fake config directory. The specification repository is the working directory of every command, as the
+bootstrap requires; source repositories lie next to it. Everything happens in a temporary directory.
 
 Run:  python3 -B tests/test_spech.py
 """
@@ -19,6 +20,10 @@ import unittest
 HERE = os.path.dirname(os.path.realpath(__file__))
 PLUGIN = os.path.dirname(HERE)
 SPECH = os.path.join(PLUGIN, "bin", "spech")
+GSD_SKILLS = ("gsd-new-project", "gsd-new-milestone", "gsd-discuss-phase", "gsd-plan-phase", "gsd-execute-phase",
+              "gsd-complete-milestone", "gsd-map-codebase")
+OPENSPEC_SKILLS = ("openspec-explore", "openspec-propose", "openspec-update-change", "openspec-sync-specs",
+                   "openspec-archive-change")
 
 STUB = r"""#!/bin/sh
 # Stub of the OpenSpec CLI for tests: records its arguments and imitates the store registry.
@@ -55,12 +60,13 @@ class Base(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(prefix="spech-test-")
         self.tmp = os.path.realpath(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
-        self.root = os.path.join(self.tmp, "product")
-        self.spec = os.path.join(self.root, "product-spec")
+        self.product = os.path.join(self.tmp, "product")
+        self.root = os.path.join(self.product, "product-spec")
+        self.spec = self.root
         self.home = os.path.join(self.tmp, "home")
         self.stub_dir = os.path.join(self.tmp, "stub")
         self.stub_log = os.path.join(self.tmp, "openspec-calls.log")
-        for d in (self.root, self.home, self.stub_dir):
+        for d in (self.product, self.home, self.stub_dir):
             os.makedirs(d)
         stub = os.path.join(self.stub_dir, "openspec")
         with open(stub, "w") as fh:
@@ -70,6 +76,8 @@ class Base(unittest.TestCase):
         os.makedirs(os.path.join(self.claude, "gsd-core"))
         with open(os.path.join(self.claude, "gsd-core", "VERSION"), "w") as fh:
             fh.write("1.24.0\n")
+        for name in GSD_SKILLS:
+            self.write(os.path.join(self.claude, "skills", name, "SKILL.md"), "---\nname: %s\n---\n" % name)
         self.env = {
             "PATH": os.pathsep.join([self.stub_dir, "/usr/bin", "/bin"]),
             "HOME": self.home,
@@ -114,16 +122,20 @@ class Base(unittest.TestCase):
         with open(path) as fh:
             return fh.read()
 
-    def make_repo(self, path, files=None):
+    def make_repo(self, path, files=None, mapped=True):
+        """A source repository; with `mapped` it carries a GSD codebase map, as the bootstrap requires."""
         os.makedirs(path)
         subprocess.run(["git", "init", "-q", "-b", "main", path], env=self.env, check=True)
-        for rel, text in (files or {"README.md": "# demo\n"}).items():
+        files = dict(files or {"README.md": "# demo\n"})
+        if mapped:
+            files.update({".planning/codebase/STACK.md": "# Stack\n", ".planning/codebase/ARCHITECTURE.md": "# A\n"})
+        for rel, text in files.items():
             self.write(os.path.join(path, rel), text)
         self.git(path, "add", "-A")
         self.git(path, "commit", "-q", "-m", "initial")
         return path
 
-    def make_spec(self, path=None, answered=True, config="schema: spec-driven\n"):
+    def make_spec(self, path=None, answered=True, config="schema: spec-driven\n", skills=True):
         """A specification repository as /spech:init leaves it."""
         path = path or self.spec
         os.makedirs(path)
@@ -133,10 +145,12 @@ class Base(unittest.TestCase):
                     "user-stories", "uat"):
             os.makedirs(os.path.join(path, sub))
         shutil.copyfile(os.path.join(PLUGIN, "templates", "CLAUDE.md"), os.path.join(path, "CLAUDE.md"))
+        if skills:
+            for name in OPENSPEC_SKILLS:
+                self.write(os.path.join(path, ".claude", "skills", name, "SKILL.md"), "---\nname: %s\n---\n" % name)
         if answered:
-            root = os.path.dirname(path)
             for kind in ("adr", "system"):
-                self.ok("import-docs", "--spec", path, "--kind", kind, "--none", root=root)
+                self.ok("import-docs", "--kind", kind, "--none", root=path)
         return path
 
     def check(self, path=None):
@@ -153,35 +167,57 @@ class Base(unittest.TestCase):
                 if line.strip() and line.strip() != "--version"]
 
     def ready(self):
-        """Product directory with an initialized specification repository and a recorded workspace."""
+        """An initialized specification repository with a recorded bootstrap."""
         self.make_spec()
         self.ok("workspace")
+
+    def source(self, name="svc", files=None, mapped=True):
+        """A source repository next to the specification repository."""
+        return self.make_repo(os.path.join(self.product, name), files, mapped)
 
 
 class Preflight(Base):
     def test_ready(self):
+        self.make_spec()
         rc, out, _ = self.spech("preflight")
         self.assertEqual(rc, 0, out)
         self.assertIn("RESULT: READY", out)
         self.assertRegex(out, r"openspec\s+installed\s+2\.1\.0")
         self.assertIn("1.24.0 (installer-global, found on disk)", out)
+        self.assertIn("GSD skills: 7 of 7 found on disk", out)
+        self.assertIn("OpenSpec skills: 5 of 5 found on disk", out)
 
     def test_missing_openspec(self):
-        rc, out, _ = self.spech("preflight", env={"PATH": "/usr/bin:/bin"})
+        rc, out, _ = self.spech("preflight", env={"PATH": "/usr/bin:/bin"}, root=self.product)
         self.assertEqual(rc, 1)
-        self.assertIn("PROBLEM: OpenSpec CLI is not installed", out)
-        self.assertIn("@fission-ai/openspec@2.1.0", out)
+        self.assertIn("PROBLEM: OpenSpec CLI is not installed. Install it yourself: "
+                      "npm install -g @fission-ai/openspec@2.1.0", out)
 
     def test_missing_gsd(self):
-        os.remove(os.path.join(self.claude, "gsd-core", "VERSION"))
-        rc, out, _ = self.spech("preflight")
+        shutil.rmtree(os.path.join(self.claude, "gsd-core"))
+        shutil.rmtree(os.path.join(self.claude, "skills"))
+        rc, out, _ = self.spech("preflight", root=self.product)
         self.assertEqual(rc, 1)
-        self.assertIn("GSD Core was not found on disk", out)
+        self.assertIn("PROBLEM: GSD Core is not installed. Install it yourself: "
+                      "npx @opengsd/gsd-core@latest --claude --global", out)
+
+    def test_missing_gsd_skill(self):
+        shutil.rmtree(os.path.join(self.claude, "skills", "gsd-map-codebase"))
+        rc, out, _ = self.spech("preflight", root=self.product)
+        self.assertEqual(rc, 1)
+        self.assertIn("PROBLEM: GSD Core skills are not installed: gsd-map-codebase.", out)
+        self.assertIn("GSD skills: 6 of 7 found on disk", out)
+
+    def test_openspec_skills_are_only_a_warning_before_init(self):
+        rc, out, _ = self.spech("preflight", root=self.product)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARNING: OpenSpec skills are not installed for this directory", out)
+        self.assertIn("RESULT: READY", out)
 
     def test_other_openspec_version_and_plugin_form(self):
         self.write(os.path.join(self.claude, "plugins", "installed_plugins.json"),
-                   json.dumps({"version": 2, "plugins": {"gsd-core@spech": [{"version": "1.24.0"}]}}))
-        rc, out, _ = self.spech("preflight", "--json", env={"SPECH_STUB_VERSION": "1.16.0"})
+                   json.dumps({"version": 2, "plugins": {"gsd-core@somewhere": [{"version": "1.24.0"}]}}))
+        rc, out, _ = self.spech("preflight", "--json", env={"SPECH_STUB_VERSION": "1.16.0"}, root=self.product)
         self.assertEqual(rc, 0)
         report = json.loads(out)
         self.assertEqual(report["openspec"]["status"], "incompatible")
@@ -189,6 +225,10 @@ class Preflight(Base):
         self.assertTrue(any("not the target profile" in w for w in report["warnings"]))
         self.assertTrue(any("both by its installer and as a plugin" in w for w in report["warnings"]))
         self.assertEqual(report["problems"], [])
+        shutil.rmtree(os.path.join(self.claude, "gsd-core"))
+        shutil.rmtree(os.path.join(self.claude, "skills"))
+        rc, out, _ = self.spech("preflight", "--json", root=self.product)
+        self.assertEqual((rc, json.loads(out)["gsd_status"]), (0, "installed"))
 
 
 class CheckSpec(Base):
@@ -209,26 +249,38 @@ class CheckSpec(Base):
         self.assertEqual(rc, 0)
         self.assertTrue(report["initialized"])
         self.assertEqual(report["docs"], {"adr": "none", "system": "deferred"})
-        self.assertIn("RESULT: INITIALIZED", self.ok("check-spec", "product-spec"))
+        self.assertIn("RESULT: INITIALIZED", self.ok("check-spec"))
+        self.assertIn("RESULT: INITIALIZED", self.ok("check-spec", "product-spec", root=self.product))
 
     def test_writes_nothing(self):
         self.make_spec()
         before = self.git(self.spec, "status", "--porcelain")
-        self.spech("check-spec", "product-spec")
-        self.spech("check-spec", ".", root=self.spec)
+        self.spech("check-spec")
+        self.spech("status")
+        self.spech("preflight")
         self.assertEqual(self.git(self.spec, "status", "--porcelain"), before)
 
     def test_structure_problems(self):
         self.make_spec()
-        os.rmdir(os.path.join(self.spec, "docs", "system", "..", "..", "uat"))
+        os.rmdir(os.path.join(self.spec, "uat"))
         os.remove(os.path.join(self.spec, "openspec", "config.yaml"))
         rc, report = self.check()
         self.assertEqual(rc, 1)
         self.assertIn("openspec:openspec/config.yaml", report["missing"])
         self.assertIn("directory:uat", report["missing"])
 
+    def test_openspec_skills_are_part_of_the_setup(self):
+        self.make_spec(skills=False)
+        rc, report = self.check()
+        self.assertEqual(rc, 1)
+        self.assertEqual(report["missing"], ["openspec-skills"])
+        self.assertIn("MISSING: openspec-explore", self.spech("check-spec")[1])
+        for name in OPENSPEC_SKILLS:
+            self.write(os.path.join(self.claude, "skills", name, "SKILL.md"), "---\nname: %s\n---\n" % name)
+        self.assertEqual(self.check()[0], 0)
+
     def test_not_its_own_git_repository(self):
-        subprocess.run(["git", "init", "-q", "-b", "main", self.root], env=self.env, check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", self.product], env=self.env, check=True)
         os.makedirs(self.spec)
         rc, report = self.check()
         self.assertEqual(report["git"], "nested")
@@ -261,14 +313,14 @@ class CheckSpec(Base):
 class Documents(Base):
     def test_import_with_provenance(self):
         self.make_spec(answered=False)
-        repo = self.make_repo(os.path.join(self.root, "svc"), {
+        repo = self.source(mapped=False, files={
             "docs/adr/0001-queue.md": "# Use a queue\n", "docs/adr/img/flow.svg": "<svg/>\n",
             "docs/adr/.env": "TOKEN=x\n", "docs/requirements/srs.md": "# SRS\n", "src/main.py": "print(1)\n"})
-        found = json.loads(self.ok("find-docs", "svc"))
+        found = json.loads(self.ok("find-docs", repo))
         self.assertEqual(found["adr"], [{"path": os.path.join("docs", "adr"), "documents": 1}])
         self.assertEqual(found["system"], [{"path": os.path.join("docs", "requirements"), "documents": 1}])
-        out = self.ok("import-docs", "--kind", "adr", "svc/docs/adr")
-        self.assertIn("Imported 2 file(s) into %s (2 new)" % os.path.join("product-spec", "docs", "adr"), out)
+        out = self.ok("import-docs", "--kind", "adr", "../svc/docs/adr")
+        self.assertIn("Imported 2 file(s) into %s (2 new)" % os.path.join("docs", "adr"), out)
         self.assertIn("SKIPPED .env: looks like a secret or hidden file", out)
         dest = os.path.join(self.spec, "docs", "adr")
         self.assertTrue(os.path.isfile(os.path.join(dest, "img", "flow.svg")))
@@ -277,7 +329,7 @@ class Documents(Base):
         self.assertIn("- **Status:** imported", record)
         self.assertIn("`svc@%s:docs/adr/0001-queue.md`" % self.git(repo, "rev-parse", "HEAD"), record)
         self.assertNotIn(self.tmp, record)
-        self.assertIn("(0 new)", self.ok("import-docs", "--kind", "adr", "svc/docs/adr"))
+        self.assertIn("(0 new)", self.ok("import-docs", "--kind", "adr", "../svc/docs/adr"))
         self.assertEqual(self.read(os.path.join(dest, "IMPORTED.md")), record)
         self.assertEqual(self.git(repo, "status", "--porcelain"), "")
         self.fails("already holds 2 imported document(s)", "import-docs", "--kind", "adr", "--none")
@@ -289,9 +341,9 @@ class Documents(Base):
         self.make_spec(answered=False)
         loose = os.path.join(self.tmp, "loose")
         self.write(os.path.join(loose, "srs.md"), "# SRS\n")
-        repo = self.make_repo(os.path.join(self.root, "svc"), {"arch/overview.md": "one\n"})
+        repo = self.source(mapped=False, files={"arch/overview.md": "one\n"})
         self.write(os.path.join(repo, "arch", "overview.md"), "two\n")
-        self.ok("import-docs", "--kind", "system", loose, "svc/arch")
+        self.ok("import-docs", "--kind", "system", loose, os.path.join(repo, "arch"))
         record = self.read(os.path.join(self.spec, "docs", "system", "IMPORTED.md"))
         self.assertIn("| `srs.md` | `external:srs.md` |", record)
         self.assertRegex(record, r"`svc@[0-9a-f]{40}:arch/overview\.md \(uncommitted\)`")
@@ -317,12 +369,13 @@ class Documents(Base):
         self.fails("no document to import", "import-docs", "--kind", "adr", only_secret)
         self.assertEqual(self.check()[1]["docs"]["adr"], "unanswered")
 
-    def test_from_inside_the_specification_repository(self):
-        spec = self.make_spec(answered=False)
+    def test_from_another_directory_with_spec_option(self):
+        self.make_spec(answered=False)
         self.write(os.path.join(self.tmp, "adr", "0001.md"), "# ADR\n")
-        self.ok("import-docs", "--spec", ".", "--kind", "adr", os.path.join(self.tmp, "adr"), root=spec)
-        self.ok("import-docs", "--spec", ".", "--kind", "system", "--none", root=spec)
-        self.assertIn("RESULT: INITIALIZED", self.ok("check-spec", root=spec))
+        self.ok("import-docs", "--spec", "product-spec", "--kind", "adr", os.path.join(self.tmp, "adr"),
+                root=self.product)
+        self.ok("import-docs", "--spec", "product-spec", "--kind", "system", "--none", root=self.product)
+        self.assertIn("RESULT: INITIALIZED", self.ok("check-spec"))
 
 
 class Workspace(Base):
@@ -331,39 +384,69 @@ class Workspace(Base):
         self.assertEqual(json.loads(self.ok("status", "--json"))["next"], "bootstrap")
         self.ok("workspace", "--language", "ru")
         cfg = self.config()
-        self.assertEqual((cfg["spec_dir"], cfg["store_id"], cfg["language"]), ("product-spec", "product-spec", "Russian"))
-        self.assertEqual(cfg["store"], {"status": "pending"})
+        self.assertEqual((cfg["store_id"], cfg["language"], cfg["store"]), ("product-spec", "Russian",
+                                                                             {"status": "pending"}))
+        self.assertNotIn("spec_dir", cfg)
         self.ok("workspace")
         self.assertEqual(self.config()["language"], "Russian")
-        self.make_spec(os.path.join(self.root, "other"))
-        self.fails("cannot be changed", "workspace", "--spec", "other")
+        self.fails("cannot be changed", "workspace", "--store-id", "other")
 
     def test_language_from_the_repository(self):
         self.make_spec(config="schema: spec-driven\ncontext: |\n  Language: German\n")
         self.ok("workspace")
         self.assertEqual(self.config()["language"], "German")
 
-    def test_refusals(self):
-        self.fails("is not initialized (directory)", "workspace")
+    def test_runs_strictly_inside_the_specification_repository(self):
+        os.makedirs(self.root)
+        self.fails("not an initialized specification repository", "workspace")
         self.assertEqual(json.loads(self.ok("status", "--json"))["next"], "init")
+        os.rmdir(self.root)
         self.make_spec(answered=False)
-        self.fails("is not initialized (docs:adr, docs:system)", "workspace")
-        outside = self.make_spec(os.path.join(self.tmp, "elsewhere", "spec"))
-        self.fails("must lie inside the product directory", "workspace", "--spec", outside)
-        self.fails("is a specification repository", "workspace", root=outside)
-        status = json.loads(self.ok("status", "--json", root=outside))
+        self.fails("(docs:adr, docs:system)", "workspace")
+        self.assertEqual(json.loads(self.ok("status", "--json"))["next"], "init")
+        for kind in ("adr", "system"):
+            self.ok("import-docs", "--kind", kind, "--none")
+        # one level above the specification repository
+        self.fails("but `product-spec` inside it is", "workspace", root=self.product)
+        status = json.loads(self.ok("status", "--json", root=self.product))
         self.assertEqual(status["next"], "stop")
-        self.assertFalse(os.path.exists(os.path.join(self.root, ".spech")))
+        self.assertIn("start Claude Code in %s" % self.spec, status["problems"][0])
+        self.assertFalse(os.path.exists(os.path.join(self.product, ".spech")))
+        # a subdirectory of the specification repository
+        inner = os.path.join(self.spec, "docs")
+        self.fails("not at its root", "workspace", root=inner)
+        self.assertEqual(json.loads(self.ok("status", "--json", root=inner))["next"], "stop")
+        self.assertFalse(os.path.exists(os.path.join(inner, ".spech")))
+        self.ok("workspace")
 
-    def test_workspace_git(self):
-        self.ready()
-        self.assertEqual(json.loads(self.ok("status", "--json"))["product_git"], "none")
-        self.ok("workspace-git")
-        self.assertEqual(json.loads(self.ok("status", "--json"))["product_git"], "own")
-        tracked = self.git(self.root, "status", "--porcelain")
-        self.assertIn(".spech/", tracked)
-        self.assertNotIn("product-spec", tracked)
-        self.assertEqual(self.git(self.spec, "rev-parse", "--show-toplevel"), self.spec)
+
+class CheckMap(Base):
+    def test_mapped(self):
+        repo = self.source()
+        before = self.git(repo, "status", "--porcelain")
+        out = self.ok("check-map", repo)
+        self.assertIn("MAPPED     %s: .planning/codebase/ with 2 document(s)" % repo, out)
+        self.assertIn("RESULT: MAPPED", out)
+        self.assertEqual(self.git(repo, "status", "--porcelain"), before)
+
+    def test_not_mapped_is_a_stop_with_instructions(self):
+        mapped = self.source("svc-a")
+        bare = self.source("svc-b", mapped=False)
+        rc, out, _ = self.spech("check-map", mapped, "../svc-b")
+        self.assertEqual(rc, 1)
+        self.assertIn("NOT MAPPED %s: .planning/ is missing" % bare, out)
+        self.assertIn("Start Claude Code in %s and run the GSD skill gsd-map-codebase there" % bare, out)
+        self.assertIn("RESULT: NOT MAPPED", out)
+        os.makedirs(os.path.join(bare, ".planning"))
+        self.assertIn(".planning/codebase/ is missing", self.spech("check-map", bare)[1])
+        os.makedirs(os.path.join(bare, ".planning", "codebase"))
+        rc, out, _ = self.spech("check-map", bare, "--json")
+        report = json.loads(out)
+        self.assertEqual((rc, report["result"]), (1, "NOT MAPPED"))
+        self.assertEqual(report["sources"][0]["reason"], ".planning/codebase/ has no documents")
+        self.write(os.path.join(bare, ".planning", "codebase", "STACK.md"), "# Stack\n")
+        self.assertIn("RESULT: MAPPED", self.ok("check-map", mapped, bare))
+        self.fails("is not a directory", "check-map", os.path.join(self.product, "missing"))
 
 
 class Store(Base):
@@ -374,12 +457,14 @@ class Store(Base):
                                           "--yes", "--json"]])
         self.assertEqual(self.calls(), [])
         out = self.ok("store")
-        self.assertIn("Store product-spec is registered at product-spec", out)
+        self.assertIn("Store product-spec is registered.", out)
         self.assertEqual(self.calls(), ["store register %s --id product-spec --yes --json" % self.spec,
                                         "store list --json", "store doctor product-spec"])
         self.assertEqual(self.config()["store"]["status"], "ready")
         self.assertEqual(self.check()[1]["store_id"], "product-spec")
-        self.assertIn("store register", self.read(os.path.join(self.root, ".spech", "store-setup.log")))
+        log = self.read(os.path.join(self.root, ".spech", "store-setup.log"))
+        self.assertIn("store register <specification repository> --id product-spec", log)
+        self.assertNotIn(self.tmp, log)
         self.ok("store")
 
     def test_other_version_needs_force(self):
@@ -406,54 +491,67 @@ class Store(Base):
 
 
 class Sources(Base):
-    def test_register_inside_outside_and_modes(self):
+    def test_register_and_modes(self):
         self.ready()
-        inner = self.make_repo(os.path.join(self.root, "svc-a"))
-        outer = self.make_repo(os.path.join(self.tmp, "elsewhere", "svc-b"))
-        self.git(outer, "remote", "add", "origin", "https://user:token@example.com/org/svc-b.git")
-        a = json.loads(self.ok("add-source", "svc-a"))
-        self.assertEqual((a["mode"], a["map_path"], a["registered"], a["dirty"]), ("new-project", "svc-a", "new", False))
-        b = json.loads(self.ok("add-source", outer))
-        self.assertEqual(b["map_path"], os.path.join("sources", "svc-b"))
-        self.assertEqual(os.path.realpath(os.path.join(self.root, "sources", "svc-b")), outer)
+        a = self.source("svc-a")
+        b = self.make_repo(os.path.join(self.tmp, "elsewhere", "svc-b"))
+        self.git(b, "remote", "add", "origin", "https://user:token@example.com/org/svc-b.git")
+        first = json.loads(self.ok("add-source", "../svc-a"))
+        self.assertEqual((first["mode"], first["path"], first["registered"], first["dirty"], first["map_documents"]),
+                         ("new-project", "../svc-a", "new", False, 2))
+        second = json.loads(self.ok("add-source", b))
+        self.assertEqual(second["path"], "../../elsewhere/svc-b")
         by_name = {s["name"]: s for s in self.config()["sources"]}
         self.assertEqual(by_name["svc-b"]["remote"], "https://example.com/org/svc-b.git")
-        self.assertEqual(by_name["svc-a"]["head"], self.git(inner, "rev-parse", "HEAD"))
-        again = json.loads(self.ok("add-source", "svc-a"))
-        self.assertEqual(again["registered"], "already")
+        self.assertEqual(by_name["svc-a"]["head"], self.git(a, "rev-parse", "HEAD"))
+        self.assertNotIn(self.tmp, self.read(os.path.join(self.root, ".spech", "config.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "sources")))
+        self.assertEqual(json.loads(self.ok("add-source", a))["registered"], "already")
         self.write(os.path.join(self.root, ".planning", "PROJECT.md"))
-        c = json.loads(self.ok("add-source", self.make_repo(os.path.join(self.root, "svc-c"))))
-        self.assertEqual(c["mode"], "new-milestone")
+        third = json.loads(self.ok("add-source", self.source("svc-c")))
+        self.assertEqual(third["mode"], "new-milestone")
 
     def test_register_refusals(self):
-        self.fails("is not a bootstrap workspace", "add-source", "anything")
-        self.ready()
-        plain = os.path.join(self.root, "plain")
+        self.make_spec()
+        self.fails("is not recorded in this repository", "add-source", "anything")
+        self.ok("workspace")
+        plain = os.path.join(self.product, "plain")
         os.makedirs(plain)
-        repo = self.make_repo(os.path.join(self.root, "svc"), {"sub/x.txt": "x\n"})
+        repo = self.source(files={"sub/x.txt": "x\n"})
+        inner = self.make_repo(os.path.join(self.spec, "inner"))
         for path, text in ((plain, "not a Git repository"), (os.path.join(repo, "sub"), "give the repository root"),
-                           (self.spec, "overlaps the specification repository"),
-                           (os.path.join(self.root, "missing"), "is not a directory")):
+                           (inner, "lies inside the specification repository"),
+                           (os.path.join(self.product, "missing"), "is not a directory")):
             self.fails(text, "add-source", path)
         self.ok("add-source", repo)
         other = self.make_repo(os.path.join(self.tmp, "other", "svc"))
         self.fails("already used", "add-source", other)
         self.ok("add-source", other, "--name", "svc-2")
 
-    def test_product_directory_inside_source_is_refused(self):
+    def test_unmapped_repository_is_refused(self):
+        self.ready()
+        bare = self.source(mapped=False)
+        rc, _, err = self.spech("add-source", bare)
+        self.assertEqual(rc, 2)
+        self.assertIn("has no codebase map: .planning/ is missing.", err)
+        self.assertIn("Start Claude Code in %s and run the GSD skill gsd-map-codebase there" % bare, err)
+        self.assertEqual(self.config()["sources"], [])
+        self.assertEqual(self.git(bare, "status", "--porcelain"), "")
+
+    def test_specification_repository_inside_source_is_refused(self):
         repo = self.make_repo(os.path.join(self.tmp, "application"))
-        root = os.path.join(repo, "work")
-        self.make_spec(os.path.join(root, "product-spec"))
-        self.ok("workspace", root=root)
-        self.fails("sources are read-only", "add-source", repo, root=root)
+        spec = self.make_spec(os.path.join(repo, "spec"))
+        self.ok("workspace", root=spec)
+        self.fails("sources are read-only", "add-source", repo, root=spec)
 
     def test_verify_sources_and_no_writes(self):
         self.ready()
-        repo = self.make_repo(os.path.join(self.root, "svc"), {"a.txt": "one\n", "docs/adr/0001-x.md": "# ADR\n"})
+        repo = self.source(files={"a.txt": "one\n", "docs/adr/0001-x.md": "# ADR\n"})
         head = self.git(repo, "rev-parse", "HEAD")
-        self.ok("add-source", "svc")
-        self.ok("find-docs", "svc")
-        self.ok("import-docs", "--kind", "system", "svc/docs/adr")
+        self.ok("check-map", repo)
+        self.ok("add-source", repo)
+        self.ok("find-docs", repo)
+        self.ok("import-docs", "--kind", "system", os.path.join(repo, "docs", "adr"))
         self.ok("render", "rules")
         self.ok("render", "mission")
         self.ok("store")
@@ -497,48 +595,40 @@ class Pipeline(Base):
     def test_render(self):
         self.ready()
         self.fails("register a source repository first", "render", "mission")
-        self.make_repo(os.path.join(self.root, "svc-a"))
-        self.make_repo(os.path.join(self.root, "svc-b"))
-        self.ok("add-source", "svc-a")
+        self.ok("add-source", self.source("svc-a"))
+        self.source("svc-b")
         self.ok("workspace", "--language", "ru")
         self.ok("render", "mission")
         mission = self.read(os.path.join(self.root, ".spech", "MISSION.md"))
         self.assertNotIn("{{", mission)
         self.assertNotIn("{language}", mission)
+        self.assertNotIn(self.tmp, mission)
         self.assertIn("**Russian**", mission)
-        self.assertIn("| `svc-a` | `svc-a` | `main` |", mission)
+        self.assertIn("| `svc-a` | `../svc-a` | `main` |", mission)
         self.assertIn("exactly the 47 requirement IDs", mission)
-        self.assertIn("- `docs/adr/`: the owner said there are none", mission)
+        self.assertIn("  - `docs/adr/`: the owner said there are none", mission)
+        self.assertIn("`.planning/codebase/`", mission)
         for phase in self.pipeline()["phases"]:
             self.assertIn("### Phase %d: %s" % (phase["n"], phase["title"]), mission)
             for req in phase["requirements"]:
                 self.assertIn("**%s**:" % req["id"], mission)
-        self.assertIn("Rules import in CLAUDE.md: created", self.ok("render", "rules"))
+        self.assertIn("Rules import in CLAUDE.md: updated", self.ok("render", "rules"))
         self.assertIn("Rules import in CLAUDE.md: unchanged", self.ok("render", "rules"))
-        self.assertEqual(self.read(os.path.join(self.root, "CLAUDE.md")).count("@.spech/RULES.md"), 1)
+        claude = self.read(os.path.join(self.root, "CLAUDE.md"))
+        self.assertEqual(claude.count("@.spech/RULES.md"), 1)
+        self.assertEqual(self.check()[1]["claude_md"], "current")
         rules = self.read(os.path.join(self.root, ".spech", "RULES.md"))
         self.assertNotIn("{{", rules)
         self.assertIn("Source repositories: `svc-a`.", rules)
         self.fails("no GSD project yet", "render", "milestone", "--source", "svc-a")
         self.write(os.path.join(self.root, ".planning", "PROJECT.md"))
-        self.ok("add-source", "svc-b")
+        self.ok("add-source", "../svc-b")
         self.ok("render", "milestone", "--source", "svc-b")
         context = self.read(os.path.join(self.root, ".planning", "MILESTONE-CONTEXT.md"))
         self.assertNotIn("{{", context)
         new, old = context.split("## Repositories already in the baseline")
         self.assertIn("`svc-b`", new)
         self.assertIn("`svc-a`", old.split("## Existing documents")[0])
-
-    def test_rules_import_into_nested_claude_md(self):
-        self.ready()
-        self.make_repo(os.path.join(self.root, "svc"))
-        self.ok("add-source", "svc")
-        self.write(os.path.join(self.root, ".claude", "CLAUDE.md"), "# Mine\n")
-        self.assertIn(os.path.join(".claude", "CLAUDE.md") + ": updated", self.ok("render", "rules"))
-        text = self.read(os.path.join(self.root, ".claude", "CLAUDE.md"))
-        self.assertTrue(text.startswith("# Mine\n"))
-        self.assertIn("@../.spech/RULES.md", text)
-        self.assertFalse(os.path.exists(os.path.join(self.root, "CLAUDE.md")))
 
     def roadmap(self, titles, first=1):
         lines = ["# Roadmap", "", "## Phases", ""]
@@ -593,15 +683,12 @@ class Package(unittest.TestCase):
         plugin = json.loads(self.read(".claude-plugin", "plugin.json"))
         market = json.loads(self.read(".claude-plugin", "marketplace.json"))
         self.assertEqual(plugin["name"], "spech")
-        self.assertIn("gsd-core", plugin["dependencies"])
+        # GSD Core and OpenSpec are installed by the user: no plugin dependency, no bundled copy.
+        self.assertNotIn("dependencies", plugin)
+        self.assertEqual([p["name"] for p in market["plugins"]], ["spech"])
+        self.assertEqual(market["plugins"][0]["source"], "./")
         out = subprocess.run([sys.executable, "-B", SPECH, "--version"], capture_output=True, text=True).stdout
         self.assertEqual(out.strip(), "spech " + plugin["version"])
-        entries = {p["name"]: p for p in market["plugins"]}
-        self.assertEqual(set(entries), {"spech", "gsd-core"})
-        self.assertEqual(entries["spech"]["source"], "./")
-        gsd = entries["gsd-core"]["source"]
-        self.assertEqual((gsd["source"], gsd["repo"]), ("github", "open-gsd/gsd-core"))
-        self.assertRegex(gsd["sha"], r"^[0-9a-f]{40}$")
 
     def test_skills(self):
         names = sorted(os.listdir(os.path.join(PLUGIN, "skills")))
@@ -613,6 +700,8 @@ class Package(unittest.TestCase):
             self.assertIn("name: %s\n" % name, front.group(1) + "\n")
             self.assertIn("description:", front.group(1))
             self.assertIn("disable-model-invocation: true", front.group(1))
+            # a missing prerequisite is reported as an error, never installed by the skill
+            self.assertIn("ERROR: required tools or skills are not available.", text, name)
 
     def test_skills_use_existing_helper_commands_and_files(self):
         help_text = subprocess.run([sys.executable, "-B", SPECH, "--help"], capture_output=True, text=True).stdout
@@ -624,6 +713,14 @@ class Package(unittest.TestCase):
             self.assertEqual(used - commands, set(), name)
             for rel in re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([A-Za-z0-9_./-]+)", text):
                 self.assertTrue(os.path.exists(os.path.join(PLUGIN, rel)), "%s: %s" % (name, rel))
+
+    def test_bootstrap_never_maps_the_code_itself(self):
+        text = self.read("skills", "bootstrap", "SKILL.md")
+        self.assertIn("spech check-map", text)
+        self.assertIn("never runs `gsd-map-codebase`", text)
+        self.assertNotIn("--paths", text)
+        self.assertEqual(GSD_SKILLS, tuple(re.search(r"GSD_SKILLS = \((.*?)\)", self.read("bin", "spech"), re.S)
+                                           .group(1).replace('"', "").replace("\n", "").replace(" ", "").split(",")))
 
     def test_templates(self):
         claude = self.read("templates", "CLAUDE.md")

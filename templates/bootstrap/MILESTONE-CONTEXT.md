@@ -4,14 +4,17 @@ Rendered by `spech render milestone` on {{DATE}} for `gsd-new-milestone`. Do not
 
 ## Goal
 
-Extend the existing product baseline in `{{SPEC_DIR}}/` with the behaviour found in the newly registered
+Extend the existing product baseline of this repository with the behaviour found in the newly registered
 source repositories: {{NEW_SOURCE_NAMES}}. The mission of the project (`.spech/MISSION.md`) and the
-bootstrap workspace rules (`.spech/RULES.md`) stay in force without change; this file only sets the scope of
+bootstrap rules (`.spech/RULES.md`) stay in force without change; this file only sets the scope of
 the milestone.
 
 ## New source repositories (the scope of this milestone)
 
 {{NEW_SOURCES_TABLE}}
+
+Each of them carries its own codebase map in `.planning/codebase/`, made in that repository with
+`gsd-map-codebase`. The map is navigation only, never evidence, and is never created or refreshed from here.
 
 ## Repositories already in the baseline (context, read-only)
 

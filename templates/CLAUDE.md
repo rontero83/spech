@@ -8,6 +8,8 @@ This repository contains the product's specifications, not its application code.
 ```text
 product-spec/
 ├── CLAUDE.md
+├── .planning/                  # GSD project of the baseline bootstrap, when one was run
+├── .spech/                     # State of the baseline bootstrap, when one was run
 ├── bootstrap/                  # Initial discovery and baseline inputs
 ├── docs/adr/                   # Architecture decision records
 ├── docs/system/                # System requirements, architecture documents and system maps
@@ -37,7 +39,7 @@ The parent product directory may contain sibling Git repositories such as `micro
 
 ## Baseline of an existing product
 
-For a product that already has code, the baseline is reconstructed by `/spech:bootstrap`. It runs from the parent product directory, not from this repository, as a GSD Core project whose state stays in that directory. It fills `bootstrap/` with evidence taken from the source repositories, then `openspec/specs/` with the requirements that the owner approved, then the product-level `user-stories/` and `uat/`.
+For a product that already has code, the baseline is reconstructed by `/spech:bootstrap`. It runs strictly inside this repository as a GSD Core project: its planning state is `.planning/`, its own state is `.spech/`, and it writes nowhere else. The source repositories are only read; each of them must first be mapped with `gsd-map-codebase`, run in that repository. The bootstrap fills `bootstrap/` with evidence taken from the source repositories, then `openspec/specs/` with the requirements that the owner approved, then the product-level `user-stories/` and `uat/`.
 
 A baseline produced this way carries stable identifiers: requirement headers start with `REQ-<DOMAIN>-NNN`, scenario headers with `SC-<DOMAIN>-NNN-NN`, product-level stories are `US-<DOMAIN>-NNN` and acceptance cases `UAT-<DOMAIN>-NNN`. A change keeps these identifiers and continues their numbering; a number is never reused.
 
@@ -66,7 +68,8 @@ Report contradictions and missing requirements. Do not guess or use a derived do
 - Keep `product-spec` as the single specification repository. Resolve links relative to their containing documents and make the approved revision accessible from code repositories.
 - Do not rely on this `CLAUDE.md` being loaded automatically in sibling code repositories. Carry the development instructions and acceptance gate in `tasks.md`.
 - Do not use `/openspec-apply-change` to implement application code here. Applying implementation tasks is not the same as synchronizing baseline specifications.
-- Do not generate `GSD-INPUT.md`, initialize GSD state here, create unapproved changes, or archive an unaccepted change.
+- Do not generate `GSD-INPUT.md`, start GSD development workflows here, create unapproved changes, or archive an unaccepted change. The only GSD project of this repository is the baseline bootstrap (`.planning/`).
+- OpenSpec and GSD Core are prerequisites that the user installs. If their skills are not available, stop and report it; do not imitate a missing workflow.
 - Preserve existing tasks, manual edits, checkboxes and evidence. Never mark work complete without verification.
-- Use `/spech:init` to check dependencies and initialize or verify the structure. OpenSpec store registration is optional and not an integration requirement for GSD; `/spech:bootstrap` registers this repository as a store because it runs the CLI from the product directory.
+- Use `/spech:init` to check dependencies and initialize or verify the structure. OpenSpec store registration is optional and not an integration requirement for GSD; `/spech:bootstrap` registers this repository as a store so that other directories can address it.
 <!-- SPECH:END -->

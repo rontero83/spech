@@ -6,9 +6,10 @@ tool diagnostics, the state of a specification repository, document import with
 provenance, the registry and read-only check of source repositories, the OpenSpec
 store registration, rendering of the bootstrap mission, and the roadmap check.
 
-Standard library only. Commands that take no explicit path work on the product
-directory (the current directory unless --root is given). Source repositories are
-read with read-only git commands and are never written to.
+Standard library only. Commands that take no explicit path work on the
+specification repository (the current directory unless --root is given). The
+bootstrap runs strictly inside that repository. Source repositories are read with
+read-only git commands and are never written to.
 """
 from __future__ import annotations
 
@@ -36,13 +37,19 @@ BOOTSTRAP_DIR = os.path.join(TEMPLATES_DIR, "bootstrap")
 TARGET_OPENSPEC = ("2.1.",)
 OPENSPEC_PACKAGE = "@fission-ai/openspec@2.1.0"
 MIN_NODE = (22, 20, 0)
+GSD_INSTALL = "npx @opengsd/gsd-core@latest --claude --global"
+# Skills the harness needs. The user installs GSD Core and OpenSpec; this plugin installs neither.
+GSD_SKILLS = ("gsd-new-project", "gsd-new-milestone", "gsd-discuss-phase", "gsd-plan-phase",
+              "gsd-execute-phase", "gsd-complete-milestone", "gsd-map-codebase")
+OPENSPEC_SKILLS = ("openspec-explore", "openspec-propose", "openspec-update-change", "openspec-sync-specs",
+                   "openspec-archive-change")
 OPENSPEC_ENV = {"OPENSPEC_TELEMETRY": "0", "DO_NOT_TRACK": "1", "OPENSPEC_NO_COMPLETIONS": "1",
                 "OPENSPEC_NO_UPDATE_CHECK": "1"}
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 GIT_READ_VERBS = ("rev-parse", "status", "remote", "check-ignore")
 LANGUAGES = {"en": "English", "ru": "Russian", "de": "German", "fr": "French", "es": "Spanish"}
-DEFAULT_SPEC_DIR = "product-spec"
+MAP_DIR = os.path.join(".planning", "codebase")
 SPEC_DIRS = ("bootstrap", "docs/adr", "docs/system", "user-stories", "uat")
 OPENSPEC_PARTS = ("openspec/config.yaml", "openspec/specs", "openspec/changes")
 DOC_KINDS = ("adr", "system")
@@ -142,7 +149,7 @@ def resolve(root, raw):
 
 
 def shown(root, path):
-    """A path for messages: relative to the product directory when it lies inside it."""
+    """A path for messages: relative to the current repository when it lies inside it."""
     return os.path.relpath(path, root) if inside(root, path) else path
 
 
@@ -156,7 +163,7 @@ def load_config(root, required=True):
     path = state_path(root, CONFIG_NAME)
     if not os.path.isfile(path):
         if required:
-            raise SpechError("this directory is not a bootstrap workspace: %s is missing. Run "
+            raise SpechError("the bootstrap is not recorded in this repository: %s is missing. Run "
                              "`spech workspace` (the /spech:bootstrap skill does it)." % path)
         return None
     try:
@@ -170,10 +177,6 @@ def load_config(root, required=True):
 
 def save_config(root, cfg):
     write_text(state_path(root, CONFIG_NAME), json.dumps(cfg, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
-
-
-def spec_abs(root, cfg):
-    return os.path.join(root, cfg["spec_dir"])
 
 
 def source_abs(root, src):
@@ -197,12 +200,27 @@ def version_tuple(text):
     return tuple(int(part) for part in re.findall(r"\d+", text or "")[:3])
 
 
+def claude_home():
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def find_skills(names, project):
+    """Which of the named skills have a SKILL.md in the project or user skill directories.
+
+    Presence on disk does not prove that a skill is active in the running session.
+    """
+    dirs = [os.path.join(project, ".claude", "skills"), os.path.join(project, ".agents", "skills"),
+            os.path.join(claude_home(), "skills"), os.path.join(os.path.expanduser("~"), ".agents", "skills")]
+    found = [name for name in names if any(os.path.isfile(os.path.join(d, name, "SKILL.md")) for d in dirs)]
+    return {"found": found, "missing": [name for name in names if name not in found]}
+
+
 def detect_gsd(root):
     """Find GSD Core on disk: installed by its installer (global or project) or as a Claude Code plugin.
 
     Presence on disk does not prove that its skills are active in the running session.
     """
-    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    home = claude_home()
     found = []
     for base, form in ((os.path.join(root, ".claude"), "installer-project"), (home, "installer-global")):
         marker = os.path.join(base, "gsd-core", "VERSION")
@@ -235,6 +253,10 @@ def preflight(root):
     else:
         os_status = "installed" if os_ver.startswith(TARGET_OPENSPEC) else "incompatible"
     node_ok = bool(node_ver) and version_tuple(node_ver) >= MIN_NODE
+    gsd_skills = find_skills(GSD_SKILLS, root)
+    openspec_skills = find_skills(OPENSPEC_SKILLS, root)
+    gsd_as_plugin = any(g["form"] == "plugin" for g in gsd)
+    gsd_ok = gsd_as_plugin or (bool(gsd) and not gsd_skills["missing"])
     report = {
         "spech": VERSION,
         "python": "%d.%d.%d" % sys.version_info[:3],
@@ -243,14 +265,16 @@ def preflight(root):
                  "status": "missing" if not node_path else ("installed" if node_ok else "incompatible")},
         "openspec": {"path": os_path, "version": os_ver, "status": os_status, "target": TARGET_OPENSPEC[0] + "x"},
         "gsd": gsd,
-        "gsd_status": "installed" if gsd else "missing",
+        "gsd_status": "installed" if gsd_ok else "missing",
+        "gsd_skills": gsd_skills,
+        "openspec_skills": openspec_skills,
         "problems": [],
         "warnings": [],
     }
     if not git_path:
         report["problems"].append("git is not installed")
     if os_status == "missing":
-        report["problems"].append("OpenSpec CLI is not installed (target profile: npm install -g %s)"
+        report["problems"].append("OpenSpec CLI is not installed. Install it yourself: npm install -g %s"
                                   % OPENSPEC_PACKAGE)
     elif os_status == "unverified":
         report["problems"].append("`openspec --version` did not print a version")
@@ -259,8 +283,15 @@ def preflight(root):
                                   "confirmation - do not upgrade or downgrade silently"
                                   % (os_ver, TARGET_OPENSPEC[0]))
     if not gsd:
-        report["problems"].append("GSD Core was not found on disk (plugin `gsd-core`, or the installer "
-                                  "`npx @opengsd/gsd-core`); the bootstrap cannot run without it")
+        report["problems"].append("GSD Core is not installed. Install it yourself: %s, then restart Claude "
+                                  "Code" % GSD_INSTALL)
+    elif not gsd_ok:
+        report["problems"].append("GSD Core skills are not installed: %s. Reinstall GSD Core yourself: %s, "
+                                  "then restart Claude Code" % (", ".join(gsd_skills["missing"]), GSD_INSTALL))
+    if openspec_skills["missing"]:
+        report["warnings"].append("OpenSpec skills are not installed for this directory: %s. /spech:init "
+                                  "installs them with `openspec init --scope project --tools claude`"
+                                  % ", ".join(openspec_skills["missing"]))
     if len({g["form"].split("-")[0] for g in gsd}) > 1:
         report["warnings"].append("GSD Core is installed both by its installer and as a plugin; keep one, "
                                   "or its commands exist twice")
@@ -288,6 +319,9 @@ def cmd_preflight(args):
                                                               "version unknown", g["form"]))
         else:
             print("%-9s %-12s" % ("gsd-core", "missing"))
+        for label, key, names in (("GSD", "gsd_skills", GSD_SKILLS), ("OpenSpec", "openspec_skills",
+                                                                         OPENSPEC_SKILLS)):
+            print("%s skills: %d of %d found on disk" % (label, len(report[key]["found"]), len(names)))
         for line in report["warnings"]:
             print("WARNING: " + line)
         for line in report["problems"]:
@@ -362,7 +396,8 @@ def spec_store_id(spec):
 def check_spec(spec):
     """Inspect a specification repository. Reads only; reports what /spech:init still has to do."""
     report = {"exists": os.path.isdir(spec), "git": "none", "openspec": {}, "directories": {},
-              "claude_md": "missing", "docs": {}, "language": None, "store_id": None, "missing": [], "notes": []}
+              "claude_md": "missing", "docs": {}, "language": None, "store_id": None, "missing": [], "notes": [],
+              "openspec_skills": {"found": [], "missing": list(OPENSPEC_SKILLS)}}
     if not report["exists"]:
         report["missing"].append("directory")
         report["initialized"] = False
@@ -400,6 +435,9 @@ def check_spec(spec):
         report["docs"][kind] = status
         if status == "unanswered":
             report["missing"].append("docs:" + kind)
+    report["openspec_skills"] = find_skills(OPENSPEC_SKILLS, spec)
+    if report["openspec_skills"]["missing"]:
+        report["missing"].append("openspec-skills")
     report["language"] = spec_language(spec)
     report["store_id"] = spec_store_id(spec)
     report["initialized"] = not report["missing"]
@@ -424,6 +462,8 @@ def cmd_check_spec(args):
             for sub, ok in report["directories"].items():
                 print("  %-22s %s" % (sub + "/", "present" if ok else "MISSING"))
             print("  %-22s %s" % ("CLAUDE.md", report["claude_md"]))
+            lost = report["openspec_skills"]["missing"]
+            print("  %-22s %s" % ("OpenSpec skills", "present" if not lost else "MISSING: " + ", ".join(lost)))
             for kind in DOC_KINDS:
                 print("  %-22s %s" % ("docs/%s record" % kind, report["docs"][kind]))
             if report["language"]:
@@ -567,11 +607,8 @@ def cmd_import_docs(args):
 # ----------------------------------------------------------------------------- bootstrap workspace
 
 def _resolve_spec(root, raw=None):
-    """The specification repository: --spec, else the workspace configuration, else ./product-spec."""
-    if raw:
-        return resolve(root, raw)
-    cfg = load_config(root, required=False)
-    return os.path.realpath(spec_abs(root, cfg) if cfg else os.path.join(root, DEFAULT_SPEC_DIR))
+    """The specification repository: --spec, else the current directory."""
+    return resolve(root, raw) if raw else os.path.realpath(root)
 
 
 def _looks_like_spec(path):
@@ -582,78 +619,111 @@ def _language_name(value):
     return LANGUAGES.get(value.strip().lower(), value.strip())
 
 
+def _place_problems(root):
+    """Why the current directory is the wrong place for the bootstrap, if it is."""
+    root = os.path.realpath(root)
+    top = git_toplevel(root)
+    if top and top != root and _looks_like_spec(top):
+        return ["the current directory is inside the specification repository %s, not at its root. The "
+                "bootstrap runs strictly at the root of the specification repository: start Claude Code "
+                "there and run /spech:bootstrap again" % top]
+    if not _looks_like_spec(root) and os.path.isdir(root):
+        inner = [name for name in sorted(os.listdir(root)) if _looks_like_spec(os.path.join(root, name))]
+        if inner:
+            return ["the current directory is not a specification repository, but `%s` inside it is. The "
+                    "bootstrap runs strictly inside the specification repository: start Claude Code in %s "
+                    "and run /spech:bootstrap there" % (inner[0], os.path.join(root, inner[0]))]
+    return []
+
+
+def _require_spec_root(root):
+    """The bootstrap runs strictly inside the specification repository: return its state or stop."""
+    problems = _place_problems(root)
+    if problems:
+        raise SpechError(problems[0])
+    state = check_spec(root)
+    if not state["initialized"]:
+        raise SpechError("the current directory is not an initialized specification repository (%s). The "
+                         "bootstrap runs strictly inside the specification repository; run /spech:init here "
+                         "first" % ", ".join(state["missing"]))
+    return state
+
+
 def cmd_workspace(args):
-    """Record the bootstrap workspace (the product directory) in .spech/config.json."""
+    """Record the bootstrap in .spech/config.json of the specification repository."""
     root = os.path.realpath(args.root)
     cfg = load_config(root, required=False)
-    if _looks_like_spec(root):
-        raise SpechError("the current directory is a specification repository. The bootstrap runs from the "
-                         "product directory that contains it and the source repositories: start Claude Code "
-                         "there and run /spech:bootstrap again")
-    spec = resolve(root, args.spec) if args.spec else os.path.realpath(
-        spec_abs(root, cfg) if cfg else os.path.join(root, DEFAULT_SPEC_DIR))
-    if not inside(root, spec) or spec == root:
-        raise SpechError("the specification repository %s must lie inside the product directory %s"
-                         % (spec, root))
-    state = check_spec(spec)
-    if not state["initialized"]:
-        raise SpechError("the specification repository %s is not initialized (%s); run /spech:init first"
-                         % (shown(root, spec), ", ".join(state["missing"])))
-    spec_dir = os.path.relpath(spec, root)
-    store_id = args.store_id or (cfg or {}).get("store_id") or state["store_id"] or os.path.basename(spec)
+    state = _require_spec_root(root)
+    store_id = args.store_id or (cfg or {}).get("store_id") or state["store_id"] or os.path.basename(root)
     if not NAME_RE.match(store_id):
         raise SpechError("store id %r must match %s; pass --store-id" % (store_id, NAME_RE.pattern))
     if state["store_id"] and state["store_id"] != store_id:
-        raise SpechError("the specification repository is already the store %r; it cannot be recorded as %r"
+        raise SpechError("this repository is already the store %r; it cannot be recorded as %r"
                          % (state["store_id"], store_id))
     language = _language_name(args.language or (cfg or {}).get("language") or state["language"] or "English")
     report = preflight(root)
     tools = {"git": report["git"]["version"], "node": report["node"]["version"],
              "openspec": report["openspec"]["version"], "gsd": report["gsd"], "python": report["python"]}
     if cfg is None:
-        cfg = {"schema": 1, "created": today(), "spec_dir": spec_dir, "store_id": store_id,
-               "language": language, "store": {"status": "pending"}, "sources": []}
+        cfg = {"schema": 1, "created": today(), "store_id": store_id, "language": language,
+               "store": {"status": "pending"}, "sources": []}
         created = True
     else:
-        for key, new in (("spec_dir", spec_dir), ("store_id", store_id)):
-            if cfg[key] != new:
-                raise SpechError("%s is already %r in this workspace and cannot be changed to %r"
-                                 % (key, cfg[key], new))
+        if cfg["store_id"] != store_id:
+            raise SpechError("store_id is already %r in this repository and cannot be changed to %r"
+                             % (cfg["store_id"], store_id))
         cfg["language"] = language
         created = False
     cfg["tools"] = tools
     save_config(root, cfg)
-    print("%s %s (specification repository %s, store id %s, language %s)"
-          % ("Created" if created else "Updated", os.path.join(STATE_DIR, CONFIG_NAME), spec_dir, store_id,
-             language))
+    print("%s %s (store id %s, language %s)"
+          % ("Created" if created else "Updated", os.path.join(STATE_DIR, CONFIG_NAME), store_id, language))
     return 0
 
 
-def cmd_workspace_git(args):
-    """Make the product directory a Git repository for GSD planning commits (only on the user's word)."""
-    root = args.root
-    cfg = load_config(root)
-    state = git_state(root)
-    if state == "nested":
-        raise SpechError("the product directory is inside another Git repository; this needs the owner's decision")
-    if state == "none":
-        rc, _, err = run(["git", "init", "-q", "-b", "main", root])
-        if rc != 0:
-            raise SpechError("git init failed: %s" % err.strip())
-        print("Initialized a Git repository in the product directory")
-    ignore = os.path.join(root, ".gitignore")
-    if not os.path.exists(ignore):
-        write_text(ignore, "# spech bootstrap workspace: only planning state and rules are tracked here.\n"
-                           "# The specification repository (%s/) has its own Git; source repositories are "
-                           "never tracked.\n/*\n!/.gitignore\n!/.planning/\n!/.spech/\n!/CLAUDE.md\n"
-                   % cfg["spec_dir"])
-        print("Wrote .gitignore (tracks .planning/, .spech/, CLAUDE.md only)")
-    else:
-        rc, _, _ = git_ro(root, "check-ignore", "-q", cfg["spec_dir"] + "/x")
-        if rc != 0:
-            print("WARNING: .gitignore exists and does not ignore %s/; add it, the specification repository "
-                  "has its own Git" % cfg["spec_dir"])
-    return 0
+def codebase_map(path):
+    """The state of the GSD codebase map (.planning/codebase/) of a source repository. Reads only."""
+    if not os.path.isdir(os.path.join(path, ".planning")):
+        return {"mapped": False, "documents": 0, "reason": ".planning/ is missing"}
+    map_dir = os.path.join(path, MAP_DIR)
+    if not os.path.isdir(map_dir):
+        return {"mapped": False, "documents": 0, "reason": ".planning/codebase/ is missing"}
+    docs = [name for name in os.listdir(map_dir)
+            if name.lower().endswith(".md") and os.path.isfile(os.path.join(map_dir, name))]
+    if not docs:
+        return {"mapped": False, "documents": 0, "reason": ".planning/codebase/ has no documents"}
+    return {"mapped": True, "documents": len(docs), "reason": None}
+
+
+def map_hint(path):
+    return ("Start Claude Code in %s and run the GSD skill gsd-map-codebase there (/gsd-map-codebase, or "
+            "/gsd-core:gsd-map-codebase when GSD Core is installed as a plugin), then run /spech:bootstrap "
+            "again in the specification repository" % path)
+
+
+def cmd_check_map(args):
+    """Check that every given source repository carries a GSD codebase map. Writes nothing."""
+    results = []
+    for raw in args.paths:
+        path = resolve(args.root, raw)
+        if not os.path.isdir(path):
+            raise SpechError("%s is not a directory" % path)
+        state = codebase_map(path)
+        state["path"] = path
+        results.append(state)
+    ok = all(r["mapped"] for r in results)
+    if args.json:
+        print(json.dumps({"sources": results, "result": "MAPPED" if ok else "NOT MAPPED"}, indent=2,
+                         sort_keys=True))
+        return 0 if ok else 1
+    for r in results:
+        if r["mapped"]:
+            print("MAPPED     %s: .planning/codebase/ with %d document(s)" % (r["path"], r["documents"]))
+        else:
+            print("NOT MAPPED %s: %s" % (r["path"], r["reason"]))
+            print("  " + map_hint(r["path"]))
+    print("RESULT: %s" % ("MAPPED" if ok else "NOT MAPPED"))
+    return 0 if ok else 1
 
 
 def _snapshot(path):
@@ -680,46 +750,37 @@ def cmd_add_source(args):
                          % path)
     if top != path:
         raise SpechError("%s is inside the repository %s; give the repository root" % (path, top))
-    spec = os.path.realpath(spec_abs(root, cfg))
     if path == root or inside(path, root):
-        raise SpechError("the product directory must not be the source repository or lie inside it: sources "
-                         "are read-only")
-    if inside(spec, path) or inside(path, spec):
-        raise SpechError("%s overlaps the specification repository %s" % (path, spec))
+        raise SpechError("the specification repository must not be the source repository or lie inside it: "
+                         "sources are read-only")
+    if inside(root, path):
+        raise SpechError("%s lies inside the specification repository; a source repository is a separate "
+                         "repository outside it" % path)
     name = args.name or os.path.basename(path)
     if not NAME_RE.match(name):
         raise SpechError("source name %r must match %s; pass --name" % (name, NAME_RE.pattern))
+    state = codebase_map(path)
+    if not state["mapped"]:
+        raise SpechError("%s has no codebase map: %s. %s" % (path, state["reason"], map_hint(path)))
     mode = "new-milestone" if os.path.isfile(os.path.join(root, ".planning", "PROJECT.md")) else "new-project"
     existing = next((s for s in cfg["sources"] if s["name"] == name), None)
     if existing:
         if os.path.realpath(source_abs(root, existing)) != path:
             raise SpechError("source name %r is already used for %s; pass --name" % (name, existing["path"]))
-        result = {"name": name, "map_path": existing.get("link") or existing["path"], "mode": mode,
-                  "registered": "already", "head": existing["head"], "dirty": existing["dirty"]}
+        result = {"name": name, "path": existing["path"], "mode": mode, "registered": "already",
+                  "head": existing["head"], "dirty": existing["dirty"]}
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     if any(os.path.realpath(source_abs(root, s)) == path for s in cfg["sources"]):
         raise SpechError("%s is already registered under another name" % path)
     snap = _snapshot(path)
-    link = None
-    if inside(root, path):
-        stored = os.path.relpath(path, root)
-    else:
-        stored = path
-        link = os.path.join("sources", name)
-        link_abs = os.path.join(root, link)
-        if os.path.lexists(link_abs):
-            if os.path.realpath(link_abs) != path:
-                raise SpechError("%s exists and does not point to %s" % (link, path))
-        else:
-            os.makedirs(os.path.dirname(link_abs), exist_ok=True)
-            os.symlink(path, link_abs)
-    entry = {"name": name, "path": stored, "link": link, "added": today()}
+    stored = os.path.relpath(path, root).replace(os.sep, "/")
+    entry = {"name": name, "path": stored, "added": today(), "map_documents": state["documents"]}
     entry.update(snap)
     cfg["sources"].append(entry)
     save_config(root, cfg)
-    result = {"name": name, "map_path": link or stored, "mode": mode, "registered": "new",
-              "head": snap["head"], "dirty": snap["dirty"]}
+    result = {"name": name, "path": stored, "mode": mode, "registered": "new", "head": snap["head"],
+              "dirty": snap["dirty"], "map_documents": state["documents"]}
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0
 
@@ -759,19 +820,26 @@ def cmd_verify_sources(args):
 
 # ----------------------------------------------------------------------------- OpenSpec store
 
+def _sanitize(text, root):
+    """Keep machine-specific absolute paths out of a transcript that is committed."""
+    text = text.replace(os.path.realpath(root), "<specification repository>")
+    home = os.path.realpath(os.path.expanduser("~"))
+    return text.replace(home, "~") if home not in ("", os.sep) else text
+
+
 def _store_plan(root, cfg):
-    spec = os.path.realpath(spec_abs(root, cfg))
+    spec = os.path.realpath(root)
     sid = cfg["store_id"]
     missing = [part for part in OPENSPEC_PARTS if not os.path.exists(os.path.join(spec, part))]
     if missing:
-        raise SpechError("%s is not an initialized OpenSpec root (missing %s); run /spech:init first"
-                         % (shown(root, spec), ", ".join(missing)))
+        raise SpechError("the current directory is not an initialized OpenSpec root (missing %s); run "
+                         "/spech:init first" % ", ".join(missing))
     if git_toplevel(spec) != spec:
-        raise SpechError("%s is not its own Git repository; this needs the owner's decision" % shown(root, spec))
+        raise SpechError("the current directory is not the root of its own Git repository; this needs the "
+                         "owner's decision")
     existing = spec_store_id(spec)
     if existing and existing != sid:
-        raise SpechError("%s already names the store %r, expected %r"
-                         % (os.path.join(cfg["spec_dir"], ".openspec-store", "store.yaml"), existing, sid))
+        raise SpechError(".openspec-store/store.yaml already names the store %r, expected %r" % (existing, sid))
     return {
         "spec": spec,
         "store_id": sid,
@@ -796,7 +864,7 @@ def _listed_root(output, sid):
 
 
 def cmd_store(args):
-    root = args.root
+    root = os.path.realpath(args.root)
     cfg = load_config(root)
     path, version = tool_version("openspec", env=OPENSPEC_ENV)
     if not path:
@@ -815,7 +883,7 @@ def cmd_store(args):
 
     def step(cmd):
         rc, out, err = run(cmd, cwd=root, env=OPENSPEC_ENV)
-        log.append("$ %s\n%s%s(exit %d)" % (" ".join(cmd), out, err, rc))
+        log.append(_sanitize("$ %s\n%s%s(exit %d)" % (" ".join(cmd), out, err, rc), root))
         outputs[tuple(cmd)] = out
         return rc
 
@@ -825,7 +893,7 @@ def cmd_store(args):
             fh.write("\n".join(log) + "\n\n")
         if error:
             raise SpechError("%s. See %s. Do not improvise other store commands; ask the owner"
-                             % (error, os.path.join(STATE_DIR, STORE_LOG)))
+                             % (_sanitize(error, root), os.path.join(STATE_DIR, STORE_LOG)))
 
     for cmd in plan["steps"]:
         if step(cmd) != 0:
@@ -839,43 +907,35 @@ def cmd_store(args):
                % (listed, sid, spec))
     marker = spec_store_id(spec)
     if marker != sid:
-        finish("%s names the store %r, expected %r"
-               % (os.path.join(cfg["spec_dir"], ".openspec-store", "store.yaml"), marker, sid))
+        finish(".openspec-store/store.yaml names the store %r, expected %r" % (marker, sid))
     cfg["store"] = {"status": "ready", "verified": today(), "openspec": version}
     save_config(root, cfg)
     finish()
-    print("Store %s is registered at %s. Transcript: %s"
-          % (sid, cfg["spec_dir"], os.path.join(STATE_DIR, STORE_LOG)))
-    print("Commit the store identity in the specification repository: git -C %s add -- .openspec-store && "
-          "git -C %s commit -m \"chore: register OpenSpec store %s\" -- .openspec-store"
-          % (cfg["spec_dir"], cfg["spec_dir"], sid))
+    print("Store %s is registered. Transcript: %s" % (sid, os.path.join(STATE_DIR, STORE_LOG)))
+    print("Commit the store identity: git add -- .openspec-store && "
+          "git commit -m \"chore: register OpenSpec store %s\" -- .openspec-store" % sid)
     return 0
 
 
 # ----------------------------------------------------------------------------- status
 
-def _status(root, spec_arg=None):
+def _status(root):
+    root = os.path.realpath(root)
     cfg = load_config(root, required=False)
     project = os.path.isfile(os.path.join(root, ".planning", "PROJECT.md"))
-    spec = _resolve_spec(root, spec_arg)
-    status = {"workspace": cfg is not None, "gsd_project": project, "product_git": git_state(root),
-              "mode_for_next_source": "new-milestone" if project else "new-project", "problems": []}
-    if _looks_like_spec(root):
-        status["problems"].append("the current directory is a specification repository; the bootstrap runs "
-                                  "from the product directory that contains it and the source repositories")
-    elif not inside(root, spec) or spec == root:
-        status["problems"].append("the specification repository %s is not inside the product directory" % spec)
-    state = check_spec(spec)
-    status["spec"] = {"path": shown(root, spec), "initialized": state["initialized"], "missing": state["missing"],
-                      "notes": state["notes"], "docs": state["docs"], "language": state["language"],
-                      "store_id": state["store_id"], "claude_md": state["claude_md"]}
+    state = check_spec(root)
+    status = {"workspace": cfg is not None, "gsd_project": project,
+              "mode_for_next_source": "new-milestone" if project else "new-project",
+              "problems": _place_problems(root),
+              "spec": {"initialized": state["initialized"], "missing": state["missing"], "notes": state["notes"],
+                       "docs": state["docs"], "language": state["language"], "store_id": state["store_id"],
+                       "claude_md": state["claude_md"], "git": state["git"]},
+              "sources": []}
     if cfg:
         status["language"] = cfg["language"]
         status["store"] = {"id": cfg["store_id"], "status": cfg["store"].get("status", "pending")}
-        status["sources"] = [{"name": s["name"], "path": s.get("link") or s["path"], "head": s["head"],
-                              "dirty": s["dirty"]} for s in cfg["sources"]]
-    else:
-        status["sources"] = []
+        status["sources"] = [{"name": s["name"], "path": s["path"], "head": s["head"], "dirty": s["dirty"]}
+                             for s in cfg["sources"]]
     if status["problems"]:
         status["next"] = "stop"
     elif not state["initialized"]:
@@ -886,16 +946,16 @@ def _status(root, spec_arg=None):
 
 
 def cmd_status(args):
-    status = _status(args.root, args.spec)
+    status = _status(args.root)
     if args.json:
         print(json.dumps(status, indent=2, sort_keys=True))
         return 0
     spec = status["spec"]
-    print("Specification repository: %s (%s)" % (spec["path"], "initialized" if spec["initialized"]
-                                                 else "not initialized: " + ", ".join(spec["missing"])))
+    print("Specification repository (current directory): %s"
+          % ("initialized" if spec["initialized"] else "not initialized: " + ", ".join(spec["missing"])))
     print("Documents: ADR %s, system requirements %s" % (spec["docs"].get("adr", "unanswered"),
                                                          spec["docs"].get("system", "unanswered")))
-    print("Bootstrap workspace: %s" % ("recorded" if status["workspace"] else "not recorded"))
+    print("Bootstrap: %s" % ("recorded" if status["workspace"] else "not recorded"))
     if status["workspace"]:
         print("Language: %s; store %s (%s)" % (status["language"], status["store"]["id"], status["store"]["status"]))
     print("GSD project: %s" % ("exists" if status["gsd_project"] else "not created"))
@@ -904,7 +964,7 @@ def cmd_status(args):
     for line in status["problems"]:
         print("PROBLEM: " + line)
     print("Next: %s" % {"stop": "resolve the problem above", "init": "/spech:init",
-                        "bootstrap": "/spech:bootstrap <repository path>"}[status["next"]])
+                        "bootstrap": "/spech:bootstrap <source repository path>"}[status["next"]])
     return 0
 
 
@@ -942,10 +1002,10 @@ def roadmap_contract(pipeline, language_name):
 def sources_table(sources):
     if not sources:
         return "_No source repository is registered._"
-    lines = ["| Name | Path in the product directory | Branch | HEAD | State | Remote |", "|---|---|---|---|---|---|"]
+    lines = ["| Name | Path from this repository | Branch | HEAD | State | Remote |", "|---|---|---|---|---|---|"]
     for s in sources:
         lines.append("| `%s` | `%s` | `%s` | `%s` | %s | %s |" % (
-            s["name"], s.get("link") or s["path"], s["branch"], s["head"],
+            s["name"], s["path"], s["branch"], s["head"],
             "DIRTY" if s["dirty"] else "CLEAN", "`%s`" % s["remote"] if s.get("remote") else "none"))
     return "\n".join(lines)
 
@@ -976,9 +1036,8 @@ def _values(root, cfg, new_names=()):
     new = [s for s in cfg["sources"] if s["name"] in new_names]
     old = [s for s in cfg["sources"] if s["name"] not in new_names]
     requirement_count = sum(len(p["requirements"]) for p in pipeline["phases"])
-    docs_state = _docs_state(spec_abs(root, cfg))
+    docs_state = _docs_state(root)
     return {
-        "SPEC_DIR": cfg["spec_dir"],
         "STORE_ID": cfg["store_id"],
         "LANGUAGE": language,
         "DATE": today(),
@@ -999,15 +1058,11 @@ def _values(root, cfg, new_names=()):
 
 
 def _ensure_rules_import(root):
-    nested = os.path.join(root, ".claude", "CLAUDE.md")
-    top = os.path.join(root, "CLAUDE.md")
-    if os.path.isfile(nested) and not os.path.isfile(top):
-        target, rel = nested, "../" + STATE_DIR
-    else:
-        target, rel = top, STATE_DIR
-    block = "%s\n@%s/RULES.md\n%s\n" % (RULES_BLOCK_BEGIN, rel, RULES_BLOCK_END)
+    """Make CLAUDE.md of the specification repository import the bootstrap rules, once."""
+    target = os.path.join(root, "CLAUDE.md")
+    block = "%s\n@%s/RULES.md\n%s\n" % (RULES_BLOCK_BEGIN, STATE_DIR, RULES_BLOCK_END)
     if not os.path.isfile(target):
-        write_text(target, "# Bootstrap workspace rules\n\n" + block)
+        write_text(target, "# Repository instructions\n\n" + block)
         return os.path.relpath(target, root), "created"
     text = read_text(target)
     if RULES_BLOCK_BEGIN in text:
@@ -1090,7 +1145,8 @@ def cmd_verify_roadmap(args):
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="spech", description=__doc__.split("\n\n")[0])
-    parser.add_argument("--root", default=os.getcwd(), help="product directory (default: current directory)")
+    parser.add_argument("--root", default=os.getcwd(),
+                        help="specification repository (default: current directory)")
     parser.add_argument("--version", action="version", version="spech " + VERSION)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1108,24 +1164,24 @@ def build_parser():
     p.set_defaults(func=cmd_find_docs)
 
     p = sub.add_parser("import-docs", help="copy ADRs or system requirements into the specification repository")
-    p.add_argument("--spec", help="specification repository (default: the workspace one, or ./product-spec)")
+    p.add_argument("--spec", help="specification repository (default: current directory)")
     p.add_argument("--kind", required=True, choices=DOC_KINDS)
     p.add_argument("--none", action="store_true", help="record that the owner said there are none")
     p.add_argument("--later", action="store_true", help="record that the owner will name them later")
     p.add_argument("paths", nargs="*")
     p.set_defaults(func=cmd_import_docs)
 
-    p = sub.add_parser("workspace", help="record the bootstrap workspace in .spech/config.json")
-    p.add_argument("--spec", help="specification repository inside the product directory (default: product-spec)")
+    p = sub.add_parser("check-map", help="check that source repositories carry a GSD codebase map; write nothing")
+    p.add_argument("paths", nargs="+")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_check_map)
+
+    p = sub.add_parser("workspace", help="record the bootstrap in .spech/config.json")
     p.add_argument("--store-id", help="OpenSpec store id (default: the directory name of the repository)")
     p.add_argument("--language", help="language of requirements and stories, e.g. English or ru")
     p.set_defaults(func=cmd_workspace)
 
-    p = sub.add_parser("workspace-git", help="make the product directory a Git repository with an allowlist "
-                                             ".gitignore")
-    p.set_defaults(func=cmd_workspace_git)
-
-    p = sub.add_parser("add-source", help="register a source repository and snapshot its state")
+    p = sub.add_parser("add-source", help="register a mapped source repository and snapshot its state")
     p.add_argument("path")
     p.add_argument("--name", help="short name (default: the directory name)")
     p.set_defaults(func=cmd_add_source)
@@ -1140,11 +1196,10 @@ def build_parser():
     p.set_defaults(func=cmd_store)
 
     p = sub.add_parser("status", help="show what is done and what is next")
-    p.add_argument("--spec", help="specification repository (default: the workspace one, or ./product-spec)")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("render", help="render the mission, the milestone context or the workspace rules")
+    p = sub.add_parser("render", help="render the mission, the milestone context or the bootstrap rules")
     p.add_argument("what", choices=("mission", "milestone", "rules"))
     p.add_argument("--source", action="append", default=[], help="newly added source (milestone only)")
     p.set_defaults(func=cmd_render)
