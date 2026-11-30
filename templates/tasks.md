@@ -27,6 +27,7 @@ Read PRD first. OpenSpec baseline plus delta is authoritative; ADRs define archi
 - [ ] [N].1 Confirm that the applicable implementation tasks are complete, the approved source revision is available, and all local test prerequisites and test data are ready.
 - [ ] [N].2 Execute [UAT-ID](./uats/UAT-ID.md) and record its observed results, status (PASS/FAIL/BLOCKED), and evidence. [Repeat with a distinct number for each applicable scenario or justified group.]
 - [ ] [N].3 Execute applicable cross-component UAT when all required repositories and environments are ready; record evidence and dependencies. [Include only when applicable, with specific scenario links.]
-- [ ] [N].4 Resolve failed tests and rerun affected and relevant regression scenarios; escalate unresolved defects or blocked prerequisites.
-- [ ] [N].5 Verify that all mandatory UAT for the applicable scope have passed with evidence. Report any outstanding cross-component scenarios; do not claim the entire Change is accepted until all required scenarios pass and human acceptance is recorded.
+- [ ] [N].4 Run the product-level acceptance cases that the PRD lists in the regression scope of this change; record status and evidence. [Include only when the PRD lists such cases.]
+- [ ] [N].5 Resolve failed tests and rerun affected and relevant regression scenarios; escalate unresolved defects or blocked prerequisites.
+- [ ] [N].6 Verify that all mandatory UAT for the applicable scope have passed with evidence. Report any outstanding cross-component scenarios; do not claim the entire Change is accepted until all required scenarios pass and human acceptance is recorded.
 <!-- SPECH:UAT:END -->

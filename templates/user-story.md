@@ -2,6 +2,7 @@
 
 - **Change ID:** [change-id]
 - **Change impact:** [Added / Modified / Removed / Relevant regression]
+- **Product-level counterpart:** [Identifier and relative link of the existing product-level story this one modifies or replaces, or `new`]
 
 ## User Story
 
@@ -15,7 +16,7 @@ so that [documented or directly supported benefit].
 
 ## Source Requirements
 
-- [Relative link to the actual OpenSpec requirement/scenario and its exact heading]
+- [Capability, exact requirement heading and scenario heading, with a relative link]
 
 ## Related Acceptance Scenarios
 

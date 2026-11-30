@@ -46,6 +46,14 @@
 
 [Documented dependencies, design decisions and approved ADR references.]
 
+## Affected Product-Level Stories and Acceptance Cases
+
+| Product-level document | Affected by | After acceptance |
+| --- | --- | --- |
+| [Existing story or acceptance case, with a relative link] | [Requirement or scenario the change modifies, removes or renames] | [Stays valid: regression scope / Update / Superseded] |
+
+[Omit the table and state "none found" when no product-level document references the changed requirements, or when the repository has no product-level catalogue yet.]
+
 ## Open Questions
 
 [Unresolved source gaps or contradictions that must be addressed before approval; omit if none.]
