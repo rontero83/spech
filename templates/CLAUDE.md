@@ -1,0 +1,63 @@
+<!-- SPECH:BEGIN -->
+# Product Specification Repository
+
+This repository contains the product's specifications, not its application code. OpenSpec manages normative requirements and their changes. Spec Harness prepares human-readable development and acceptance artifacts. GSD Core manages software development in separate code repositories.
+
+## Repository structure
+
+```text
+product-spec/
+├── CLAUDE.md
+├── bootstrap/                  # Initial discovery and baseline inputs
+├── docs/adr/                   # Architecture decision records
+├── user-stories/               # Current product-level user behavior references
+├── uat/                        # Current product-level acceptance specifications
+└── openspec/
+    ├── config.yaml
+    ├── specs/                  # Normative baseline specifications
+    └── changes/
+        ├── <change-id>/
+        │   ├── proposal.md
+        │   ├── design.md       # When applicable
+        │   ├── specs/
+        │   │   └── <capability>/spec.md
+        │   ├── PRD.md
+        │   ├── user-stories/
+        │   ├── uats/
+        │   └── tasks.md       # Native plan, extended for GSD and UAT
+        └── archive/
+```
+
+The root `uat/` contains product-level acceptance specifications; change-local `uats/` contains the proposed acceptance scenarios for a particular change. `bootstrap/` contains initial discovery, reverse-engineering and baseline preparation material; it is not a competing normative source after the baseline is established.
+
+The parent product directory may contain sibling Git repositories such as `microservice_1/`, `microservice_2/`, `frontend/`, and `db_migrations/`. Each is developed independently. Do not assume a monorepo or a fixed component list.
+
+## Requirements authority
+
+- **OpenSpec baseline + delta:** authoritative functional and non-functional requirements. The delta changes only the requirements it addresses.
+- **Approved ADRs:** authoritative architectural constraints. `design.md` describes the technical approach within these constraints; `proposal.md` states the objective and scope of the proposed change.
+- **PRD.md — Development Specification:** exactly one per change; the first substantive reading for humans and development agents, with links to the baseline and delta.
+- **User Stories — User Behavior Reference:** supporting user behavior context. They do not define independent functionality.
+- **UAT — Acceptance Specification:** mandatory acceptance criteria, defined before development and executed during final verification. UAT may reference User Stories, but must derive from OpenSpec.
+- **tasks.md — Development Input:** the native OpenSpec implementation plan with additional GSD context and the mandatory final UAT phase.
+
+Report contradictions and missing requirements. Do not guess or use a derived document to override OpenSpec or ADRs. Correct the source change before regenerating affected derived artifacts.
+
+## Workflow
+
+1. Use the OpenSpec skills `/openspec-explore` and `/openspec-propose` (OpenSpec 2.1.0 profile) to formulate a change. Use `/openspec-update-change` when revising it, as applicable.
+2. Run `/spech:derive <change-id>` to produce PRD, User Stories and UAT independently from the same source snapshot, cross-link and validate them, and extend the existing `tasks.md`.
+3. Request human review of the derived artifacts and source change. Revise the OpenSpec change and regenerate when needed. Do not start development before explicit approval of the package.
+4. In the selected code repository, provide the approved `tasks.md` to the installed GSD Core new-project or new-milestone workflow. Read PRD first, consult source specs and ADRs, and review applicable UAT before planning. GSD owns planning, implementation and test execution; do not modify code from this repository.
+5. Execute applicable UAT at the final verification stage. Record evidence and `PASS`, `FAIL` or `BLOCKED`; correct and retest failures. Distinguish component verification from final cross-component acceptance. Do not close the entire change while mandatory UAT remain failed or blocked.
+6. After explicit human acceptance, reconcile native task completion with evidence, synchronize the approved delta and archive the change using the supported OpenSpec workflow. Review the sync/archive result and update affected product-level `user-stories/` and `uat/` to reflect the accepted baseline. OpenSpec does not automatically maintain these derived directories.
+
+## Repository and execution rules
+
+- Keep `product-spec` as the single specification repository. Resolve links relative to their containing documents and make the approved revision accessible from code repositories.
+- Do not rely on this `CLAUDE.md` being loaded automatically in sibling code repositories. Carry the development instructions and acceptance gate in `tasks.md`.
+- Do not use `/openspec-apply-change` to implement application code here. Applying implementation tasks is not the same as synchronizing baseline specifications.
+- Do not generate `GSD-INPUT.md`, initialize GSD state here, create unapproved changes, or archive an unaccepted change.
+- Preserve existing tasks, manual edits, checkboxes and evidence. Never mark work complete without verification.
+- Use `/spech:init` to check dependencies and initialize or verify the structure. OpenSpec store registration is optional and not an integration requirement for GSD.
+<!-- SPECH:END -->

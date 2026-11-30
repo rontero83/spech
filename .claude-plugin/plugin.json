@@ -1,0 +1,7 @@
+{
+  "name": "spech",
+  "displayName": "Spec Harness (spech)",
+  "version": "0.1.0",
+  "description": "Specification engineering harness for OpenSpec and GSD Core. Initialize the specification repository and derive development and acceptance artifacts from an OpenSpec change.",
+  "keywords": ["openspec", "gsd", "specifications", "harness", "uat"]
+}
