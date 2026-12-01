@@ -1,7 +1,7 @@
 {
   "name": "spech",
   "displayName": "Spec Harness (spech)",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Specification engineering harness for OpenSpec and GSD Core. Initialize the specification repository, bootstrap its baseline from existing source code, and derive development and acceptance artifacts from an OpenSpec change.",
   "keywords": ["openspec", "gsd", "specifications", "harness", "uat", "reverse-engineering"]
 }

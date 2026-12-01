@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 STATE_DIR = ".spech"
 CONFIG_NAME = "config.json"
 STORE_LOG = "store-setup.log"
@@ -41,8 +41,15 @@ GSD_INSTALL = "npx @opengsd/gsd-core@latest --claude --global"
 # Skills the harness needs. The user installs GSD Core and OpenSpec; this plugin installs neither.
 GSD_SKILLS = ("gsd-new-project", "gsd-new-milestone", "gsd-discuss-phase", "gsd-plan-phase",
               "gsd-execute-phase", "gsd-complete-milestone", "gsd-map-codebase")
-OPENSPEC_SKILLS = ("openspec-explore", "openspec-propose", "openspec-update-change", "openspec-sync-specs",
-                   "openspec-archive-change")
+# OpenSpec skills the repository workflow cannot do without: formulate a change, then synchronize and archive
+# it. The skills of this plugin call none of them; they call the `openspec` CLI.
+OPENSPEC_SKILLS = ("openspec-propose", "openspec-sync-specs", "openspec-archive-change")
+# Conveniences. Which of them exist depends on the OpenSpec release and profile that generated the setup.
+# Their absence is reported and blocks nothing.
+OPENSPEC_SKILLS_OPTIONAL = ("openspec-explore", "openspec-update-change")
+OPTIONAL_SKILLS_NOTE = ("optional OpenSpec skills are not installed: %s. Nothing in this harness needs them. "
+                        "The skill set depends on the OpenSpec release and profile that generated the setup; "
+                        "the user can refresh it with `openspec update` in the specification repository")
 OPENSPEC_ENV = {"OPENSPEC_TELEMETRY": "0", "DO_NOT_TRACK": "1", "OPENSPEC_NO_COMPLETIONS": "1",
                 "OPENSPEC_NO_UPDATE_CHECK": "1"}
 
@@ -255,6 +262,7 @@ def preflight(root):
     node_ok = bool(node_ver) and version_tuple(node_ver) >= MIN_NODE
     gsd_skills = find_skills(GSD_SKILLS, root)
     openspec_skills = find_skills(OPENSPEC_SKILLS, root)
+    openspec_optional = find_skills(OPENSPEC_SKILLS_OPTIONAL, root)
     gsd_as_plugin = any(g["form"] == "plugin" for g in gsd)
     gsd_ok = gsd_as_plugin or (bool(gsd) and not gsd_skills["missing"])
     report = {
@@ -268,6 +276,7 @@ def preflight(root):
         "gsd_status": "installed" if gsd_ok else "missing",
         "gsd_skills": gsd_skills,
         "openspec_skills": openspec_skills,
+        "openspec_skills_optional": openspec_optional,
         "problems": [],
         "warnings": [],
     }
@@ -292,6 +301,8 @@ def preflight(root):
         report["warnings"].append("OpenSpec skills are not installed for this directory: %s. /spech:init "
                                   "installs them with `openspec init --scope project --tools claude`"
                                   % ", ".join(openspec_skills["missing"]))
+    elif openspec_optional["missing"]:
+        report["warnings"].append(OPTIONAL_SKILLS_NOTE % ", ".join(openspec_optional["missing"]))
     if len({g["form"].split("-")[0] for g in gsd}) > 1:
         report["warnings"].append("GSD Core is installed both by its installer and as a plugin; keep one, "
                                   "or its commands exist twice")
@@ -397,7 +408,8 @@ def check_spec(spec):
     """Inspect a specification repository. Reads only; reports what /spech:init still has to do."""
     report = {"exists": os.path.isdir(spec), "git": "none", "openspec": {}, "directories": {},
               "claude_md": "missing", "docs": {}, "language": None, "store_id": None, "missing": [], "notes": [],
-              "openspec_skills": {"found": [], "missing": list(OPENSPEC_SKILLS)}}
+              "openspec_skills": {"found": [], "missing": list(OPENSPEC_SKILLS)},
+              "openspec_skills_optional": {"found": [], "missing": list(OPENSPEC_SKILLS_OPTIONAL)}}
     if not report["exists"]:
         report["missing"].append("directory")
         report["initialized"] = False
@@ -436,8 +448,11 @@ def check_spec(spec):
         if status == "unanswered":
             report["missing"].append("docs:" + kind)
     report["openspec_skills"] = find_skills(OPENSPEC_SKILLS, spec)
+    report["openspec_skills_optional"] = find_skills(OPENSPEC_SKILLS_OPTIONAL, spec)
     if report["openspec_skills"]["missing"]:
         report["missing"].append("openspec-skills")
+    elif report["openspec_skills_optional"]["missing"]:
+        report["notes"].append(OPTIONAL_SKILLS_NOTE % ", ".join(report["openspec_skills_optional"]["missing"]))
     report["language"] = spec_language(spec)
     report["store_id"] = spec_store_id(spec)
     report["initialized"] = not report["missing"]

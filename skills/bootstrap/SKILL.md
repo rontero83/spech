@@ -75,7 +75,7 @@ Run `spech status --json`.
 Run `spech preflight`, then compare the list of skills available in this session with what the bootstrap needs:
 
 - GSD Core: `gsd-new-project`, `gsd-new-milestone`, `gsd-discuss-phase`, `gsd-plan-phase`, `gsd-execute-phase`, `gsd-complete-milestone`, in either form of the name;
-- OpenSpec: the `openspec` CLI. The OpenSpec skills (`openspec-explore`, `openspec-propose`, `openspec-update-change`, `openspec-sync-specs`, `openspec-archive-change`) belong to an initialized specification repository; step 3 covers them.
+- OpenSpec: the `openspec` CLI. This skill calls no OpenSpec skill. The OpenSpec skills `openspec-propose`, `openspec-sync-specs` and `openspec-archive-change` belong to an initialized specification repository, for the changes that follow the bootstrap; step 3 covers them. Other OpenSpec skills (`openspec-explore`, `openspec-update-change`) are optional: when `spech` reports them as not installed, pass the note on and continue.
 
 A `PROBLEM` line of `spech preflight`, or a required skill that is not available in this session, is an error. Do not install anything and do nothing else. Print the error in this form, with only the lines that apply, and stop:
 

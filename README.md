@@ -48,7 +48,17 @@ npx @opengsd/gsd-core@latest --claude --global
 
 The GSD example uses the published release at installation time; select and pin a specific GSD version for reproducible environments. The GSD runtime installer writes skills and other integration files; an npm package alone is insufficient. Review installation scope and changes before proceeding. A local GSD installation belongs in the repository that uses it. The OpenSpec skills are installed per specification repository by `/spech:init` (`openspec init --scope project --tools claude`).
 
-When a required tool or skill is missing, every skill of this plugin stops with a message of this form and changes nothing:
+Each skill of this plugin requires only what it calls itself:
+
+| Skill | Requires |
+| --- | --- |
+| `/spech:init` | The OpenSpec CLI and the GSD Core skills. After initialization it checks the OpenSpec skills `openspec-propose`, `openspec-sync-specs` and `openspec-archive-change`. |
+| `/spech:bootstrap` | The OpenSpec CLI, the GSD Core skills, an initialized specification repository. |
+| `/spech:derive` | The OpenSpec CLI. No OpenSpec skill and no GSD skill. |
+
+Other OpenSpec skills, such as `openspec-explore` and `openspec-update-change`, are optional. Which of them exist depends on the OpenSpec release and profile that generated the setup; `openspec update` in the specification repository regenerates the skills of the current profile. Their absence is reported as a note and stops nothing.
+
+When a required tool or skill is missing, the skill stops with a message of this form and changes nothing:
 
 ```text
 ERROR: required tools or skills are not available.
@@ -209,7 +219,7 @@ openspec/changes/add-mfa/
 
 The three derived artifacts are generated independently from OpenSpec baseline plus delta, then cross-linked. Coverage is checked scenario by scenario and reported as counts. When the repository has a product-level catalogue, the PRD lists the existing stories and acceptance cases that the change affects: they are the regression scope and the documents to update after acceptance. The existing native `tasks.md` remains the implementation plan and gains a compact development context and a final UAT group. No separate GSD input file is required.
 
-Review the PRD and UAT to validate the intended behavior. If there is a requirements error, revise the OpenSpec change (for example using `/openspec-update-change`) and re-run derivation. Approve the complete package explicitly before development.
+Review the PRD and UAT to validate the intended behavior. If there is a requirements error, revise the OpenSpec change (for example with `/openspec-update-change`, where that skill is installed, or by editing the change artifacts) and re-run derivation. Approve the complete package explicitly before development.
 
 ### Use with GSD Core
 
@@ -280,7 +290,7 @@ Verified:
 
 Not verified yet:
 
-- None of the three skills has been executed end to end in a live Claude Code session in this form.
+- None of the three skills has been executed end to end in a live Claude Code session in this form. The first live start of `/spech:derive` stopped at its prerequisites because the skill demanded OpenSpec skills it never calls, one of which the repository did not have; version 0.2.1 removes that demand. The run after the fix is still to be made.
 - A bootstrap whose GSD project lives inside the specification repository, with source repositories outside the working directory.
 - `spech store` was run only against the stub, never against a real OpenSpec CLI.
 - Actual GSD task import, cross-repository access, and enforcement of acceptance gates.

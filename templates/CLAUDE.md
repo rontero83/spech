@@ -56,7 +56,7 @@ Report contradictions and missing requirements. Do not guess or use a derived do
 
 ## Workflow
 
-1. Use the OpenSpec skills `/openspec-explore` and `/openspec-propose` (OpenSpec 2.1.0 profile) to formulate a change. Use `/openspec-update-change` when revising it, as applicable.
+1. Use the OpenSpec skills `/openspec-explore` and `/openspec-propose` (OpenSpec 2.1.0 profile) to formulate a change. To revise it, use `/openspec-update-change` where that skill is installed; otherwise edit the change artifacts directly and validate the change.
 2. Run `/spech:derive <change-id>` to produce PRD, User Stories and UAT independently from the same source snapshot, cross-link and validate them, and extend the existing `tasks.md`.
 3. Request human review of the derived artifacts and source change. Revise the OpenSpec change and regenerate when needed. Do not start development before explicit approval of the package.
 4. In the selected code repository, provide the approved `tasks.md` to the installed GSD Core new-project or new-milestone workflow. Read PRD first, consult source specs and ADRs, and review applicable UAT before planning. GSD owns planning, implementation and test execution; do not modify code from this repository.

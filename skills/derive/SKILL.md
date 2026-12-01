@@ -15,16 +15,15 @@ Run this skill **after the change has been formulated and before human approval*
 
 ## Prerequisites
 
-OpenSpec is installed by the user; this skill installs nothing. It needs the `openspec` CLI and a specification repository initialized by `/spech:init`, with the OpenSpec skills `openspec-propose`, `openspec-update-change`, `openspec-sync-specs` and `openspec-archive-change` available in this session. If the CLI or one of these skills is not available, do nothing else. Print the error and stop:
+OpenSpec is installed by the user; this skill installs nothing. It needs two things: the `openspec` CLI, and an active change under `openspec/changes/` of the specification repository. If the CLI is not available, do nothing else. Print the error and stop:
 
 ```text
 ERROR: required tools or skills are not available.
 - OpenSpec CLI: <not installed | version X, target 2.1.0>. Install it: npm install -g @fission-ai/openspec@2.1.0
-- OpenSpec skills: <missing skill names>. Run /spech:init in the specification repository, then restart Claude Code.
 Run /spech:derive again when this is done.
 ```
 
-GSD Core is not needed here. It is needed later, in the code repository that develops the approved change.
+This skill calls no OpenSpec skill and no GSD skill, so it requires none of them. Do not check for them and never stop because one is absent: which OpenSpec skills exist depends on the OpenSpec release and profile that generated the setup. The change may have been written with any of them or by hand. GSD Core is needed later, in the code repository that develops the approved change.
 
 ## 1. Resolve the change and read its sources
 

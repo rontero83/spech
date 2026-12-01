@@ -22,8 +22,8 @@ PLUGIN = os.path.dirname(HERE)
 SPECH = os.path.join(PLUGIN, "bin", "spech")
 GSD_SKILLS = ("gsd-new-project", "gsd-new-milestone", "gsd-discuss-phase", "gsd-plan-phase", "gsd-execute-phase",
               "gsd-complete-milestone", "gsd-map-codebase")
-OPENSPEC_SKILLS = ("openspec-explore", "openspec-propose", "openspec-update-change", "openspec-sync-specs",
-                   "openspec-archive-change")
+OPENSPEC_SKILLS = ("openspec-propose", "openspec-sync-specs", "openspec-archive-change")
+OPENSPEC_OPTIONAL = ("openspec-explore", "openspec-update-change")
 
 STUB = r"""#!/bin/sh
 # Stub of the OpenSpec CLI for tests: records its arguments and imitates the store registry.
@@ -135,7 +135,7 @@ class Base(unittest.TestCase):
         self.git(path, "commit", "-q", "-m", "initial")
         return path
 
-    def make_spec(self, path=None, answered=True, config="schema: spec-driven\n", skills=True):
+    def make_spec(self, path=None, answered=True, config="schema: spec-driven\n", skills=True, optional=True):
         """A specification repository as /spech:init leaves it."""
         path = path or self.spec
         os.makedirs(path)
@@ -146,7 +146,7 @@ class Base(unittest.TestCase):
             os.makedirs(os.path.join(path, sub))
         shutil.copyfile(os.path.join(PLUGIN, "templates", "CLAUDE.md"), os.path.join(path, "CLAUDE.md"))
         if skills:
-            for name in OPENSPEC_SKILLS:
+            for name in OPENSPEC_SKILLS + (OPENSPEC_OPTIONAL if optional else ()):
                 self.write(os.path.join(path, ".claude", "skills", name, "SKILL.md"), "---\nname: %s\n---\n" % name)
         if answered:
             for kind in ("adr", "system"):
@@ -185,7 +185,16 @@ class Preflight(Base):
         self.assertRegex(out, r"openspec\s+installed\s+2\.1\.0")
         self.assertIn("1.24.0 (installer-global, found on disk)", out)
         self.assertIn("GSD skills: 7 of 7 found on disk", out)
-        self.assertIn("OpenSpec skills: 5 of 5 found on disk", out)
+        self.assertIn("OpenSpec skills: 3 of 3 found on disk", out)
+        self.assertNotIn("optional OpenSpec skills", out)
+
+    def test_missing_optional_openspec_skills_do_not_stop(self):
+        self.make_spec(optional=False)
+        rc, out, _ = self.spech("preflight")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARNING: optional OpenSpec skills are not installed: openspec-explore, "
+                      "openspec-update-change. Nothing in this harness needs them.", out)
+        self.assertIn("RESULT: READY", out)
 
     def test_missing_openspec(self):
         rc, out, _ = self.spech("preflight", env={"PATH": "/usr/bin:/bin"}, root=self.product)
@@ -274,10 +283,21 @@ class CheckSpec(Base):
         rc, report = self.check()
         self.assertEqual(rc, 1)
         self.assertEqual(report["missing"], ["openspec-skills"])
-        self.assertIn("MISSING: openspec-explore", self.spech("check-spec")[1])
+        self.assertIn("MISSING: openspec-propose", self.spech("check-spec")[1])
         for name in OPENSPEC_SKILLS:
             self.write(os.path.join(self.claude, "skills", name, "SKILL.md"), "---\nname: %s\n---\n" % name)
         self.assertEqual(self.check()[0], 0)
+
+    def test_missing_optional_openspec_skills_leave_the_repository_initialized(self):
+        self.make_spec(optional=False)
+        rc, report = self.check()
+        self.assertEqual(rc, 0, report)
+        self.assertEqual(report["missing"], [])
+        self.assertEqual(report["openspec_skills_optional"]["missing"], list(OPENSPEC_OPTIONAL))
+        out = self.spech("check-spec")[1]
+        self.assertIn("NOTE: optional OpenSpec skills are not installed: openspec-explore, "
+                      "openspec-update-change.", out)
+        self.assertIn("RESULT: INITIALIZED", out)
 
     def test_not_its_own_git_repository(self):
         subprocess.run(["git", "init", "-q", "-b", "main", self.product], env=self.env, check=True)
@@ -702,6 +722,28 @@ class Package(unittest.TestCase):
             self.assertIn("disable-model-invocation: true", front.group(1))
             # a missing prerequisite is reported as an error, never installed by the skill
             self.assertIn("ERROR: required tools or skills are not available.", text, name)
+
+    def test_derive_requires_only_the_cli(self):
+        # /spech:derive calls no OpenSpec skill and no GSD skill, so the absence of one must not stop it.
+        text = self.read("skills", "derive", "SKILL.md")
+        prerequisites = text.split("## Prerequisites", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("- OpenSpec CLI:", prerequisites)
+        self.assertNotIn("OpenSpec skills:", prerequisites)
+        self.assertNotIn("GSD Core skills:", prerequisites)
+        self.assertNotRegex(prerequisites, r"`openspec-[a-z-]+`")
+        self.assertIn("requires none of them", prerequisites)
+
+    def test_optional_openspec_skills_are_not_in_an_error_form(self):
+        for name in ("init", "bootstrap", "derive"):
+            text = self.read("skills", name, "SKILL.md")
+            for block in re.findall(r"```text\nERROR:.*?```", text, re.S):
+                for skill in OPENSPEC_OPTIONAL:
+                    self.assertNotIn(skill, block, name)
+        init = self.read("skills", "init", "SKILL.md")
+        for skill in OPENSPEC_SKILLS:
+            self.assertRegex(init, r"\n\| `%s` \|" % skill)
+        for skill in OPENSPEC_OPTIONAL:
+            self.assertRegex(init, r"\| `%s` \|\n" % skill)
 
     def test_skills_use_existing_helper_commands_and_files(self):
         help_text = subprocess.run([sys.executable, "-B", SPECH, "--help"], capture_output=True, text=True).stdout
