@@ -1,15 +1,31 @@
 ---
 name: derive
-description: Derive one PRD, user stories, and UAT scenarios independently from an OpenSpec change and its relevant baseline. Check scenario-level coverage and the impact on the product-level stories and acceptance catalogue, and extend the existing tasks.md for GSD planning and mandatory final UAT verification, before human approval.
+description: Derive the development package of an OpenSpec change for GSD Core. From the delta specifications of the change, write a separate gsd/ directory with one PRD, user stories, UAT scenarios, and a project.md that defines the GSD project and links them. Check scenario-level coverage and the impact on the product-level stories and acceptance catalogue, before human approval.
 disable-model-invocation: true
 argument-hint: "<change-id>"
 ---
 
-# Derive Development and Acceptance Specifications
+# Derive the Development Package of a Change
 
 ## Purpose
 
-Make an OpenSpec Change understandable and reviewable by humans, then prepare it as an input for GSD development. OpenSpec is the authoritative requirements source. The PRD is the first substantive document for understanding the change. User Stories are a user behavior reference. UAT scenarios are the acceptance specification.
+An OpenSpec change is written for specification work. Its proposal, design, task list and delta format carry much that development does not need. This skill distills the change into a compact package for GSD Core development and for human review, in a directory of its own:
+
+```text
+openspec/changes/<change-id>/
+├── proposal.md                  # OpenSpec artifact: read, never modified
+├── design.md                    # OpenSpec artifact: read, never modified
+├── tasks.md                     # OpenSpec artifact: not an input, never modified
+├── specs/
+│   └── <capability>/spec.md     # delta specifications: the requirements source
+└── gsd/                         # written by this skill
+    ├── project.md               # defines the GSD project and links the documents below
+    ├── PRD.md                   # development specification
+    ├── user-stories/US-*.md     # user behavior reference
+    └── uats/UAT-*.md            # acceptance specification
+```
+
+OpenSpec stays the authoritative requirements source. `gsd/` is derived from it and is what development reads: `project.md` is the entry point, the PRD states what to build, the UAT scenarios state how the result is accepted, the user stories explain user behavior.
 
 Run this skill **after the change has been formulated and before human approval**. It does not approve requirements, launch GSD, implement code, or execute tests.
 
@@ -29,23 +45,25 @@ This skill calls no OpenSpec skill and no GSD skill, so it requires none of them
 
 Use `$ARGUMENTS` as the change identifier. If absent, use an unambiguous active change from the current context; otherwise request a selection. Resolve the path under `openspec/changes/` in the specification repository. Reject archived changes and paths outside the selected repository.
 
-Read the repository `CLAUDE.md` and the following artifacts:
+Read the repository `CLAUDE.md`. Then read the sources, each for its own purpose:
 
-- The change's `proposal.md`, `specs/**/spec.md`, and existing `tasks.md`; `design.md` if required by the selected schema or relevant to the change.
-- The applicable baseline specifications under `openspec/specs/`, including unchanged behavior and dependencies affected by the delta.
-- Relevant approved ADRs under `docs/adr/`, and any documented repository or component map (for example under `docs/system/`). A file listed in `docs/adr/IMPORTED.md` or `docs/system/IMPORTED.md` is an imported input: use an imported ADR as a constraint only when its own status says it is accepted.
+- **The delta specifications of the change, `specs/**/spec.md`, are the requirements source.** Everything the package says about behavior comes from them.
+- The baseline specifications under `openspec/specs/` for the capabilities the delta touches. They are needed to apply the delta, to describe the current behavior, and to find the unchanged behavior the change depends on.
+- Relevant approved ADRs under `docs/adr/`, and any documented repository or component map (for example under `docs/system/`), as constraints. A file listed in `docs/adr/IMPORTED.md` or `docs/system/IMPORTED.md` is an imported input: use an imported ADR as a constraint only when its own status says it is accepted.
+- `proposal.md`, and `design.md` when it exists, for the objective, the boundary of the change and the technical constraints. They add no requirement.
 - Existing product-level `user-stories/` and `uat/` documents, and `uat/TRACEABILITY.md` when it exists, as references for continuity and regression coverage, not independent requirements sources.
 
-What is **not** a requirements source:
+What is **not** a source:
 
+- The native `tasks.md` of the change. It is the OpenSpec implementation plan; GSD Core plans its own work. Do not derive from it, do not copy it into the package, and do not modify it.
 - `bootstrap/`. Evidence records, `bootstrap/DRAFT-SPECS/` and review packages describe what was found in code and what was proposed; only `openspec/specs/` is the approved baseline. Behavior that exists only in a draft or in evidence is not in force unless the delta adds it.
 - Application code. Never read code to decide an expected result: code shows what exists, not what is required.
 
 Consult `bootstrap/CONFLICTS.md`, `bootstrap/DEFECTS.md` and `bootstrap/OPEN-QUESTIONS.md`, when they exist, for one purpose: if the change touches a recorded conflict, probable defect or open question, report it, so that a known defect is not encoded as expected behavior and an undecided question is not answered by guessing.
 
-Check that required native change artifacts are present. Use the installed OpenSpec CLI's supported validation command (inspect `openspec validate --help` before choosing flags). If the change cannot be validated, identify the errors and stop rather than inventing missing specifications.
+Check that the delta specifications are present. Use the installed OpenSpec CLI's supported validation command (inspect `openspec validate --help` before choosing flags). If the change cannot be validated, identify the errors and stop rather than inventing missing specifications.
 
-Construct a consistent source snapshot: the applicable baseline plus the delta, proposal, design and ADR constraints. Apply ADDED, MODIFIED, REMOVED and RENAMED requirements according to the installed OpenSpec version. Do not mutate the baseline. In the OpenSpec 2.1.0 profile:
+Construct a consistent source snapshot: the applicable baseline plus the delta, with the ADR constraints. Apply ADDED, MODIFIED, REMOVED and RENAMED requirements according to the installed OpenSpec version. Do not mutate the baseline. In the OpenSpec 2.1.0 profile:
 
 - A requirement is identified by the text of its `### Requirement:` header. A MODIFIED or REMOVED block must name a header that exists in the baseline; a new name needs RENAMED.
 - Operations apply in the order RENAMED, REMOVED, MODIFIED, ADDED.
@@ -55,11 +73,11 @@ Construct a consistent source snapshot: the applicable baseline plus the delta, 
 
 Report other active changes whose delta names the same requirement headers. They are a dependency or ordering risk for this change; do not resolve the overlap here.
 
-Record the source revision and content fingerprints when sources are uncommitted. Use Git so that the record can be reproduced:
+Record the source revision and content fingerprints when sources are uncommitted. Use Git so that the record can be reproduced. Fingerprint the sources, not the derived `gsd/` directory:
 
 ```sh
 git rev-parse HEAD
-git status --porcelain -- openspec/changes/<change-id> openspec/specs docs/adr
+git status --porcelain -- openspec/changes/<change-id>/specs openspec/changes/<change-id>/proposal.md openspec/changes/<change-id>/design.md openspec/specs docs/adr
 git hash-object <each uncommitted source file>
 ```
 
@@ -67,12 +85,20 @@ Recheck sources before publishing derived files; if they changed, regenerate aga
 
 ## 2. Establish scope and authority
 
-- OpenSpec baseline plus the applicable delta determines target functional and non-functional behavior. Delta supersedes only the requirements it explicitly changes; unchanged relevant baseline requirements remain in force.
-- Approved ADRs are authoritative for architectural constraints. Proposal and design provide rationale and implementation context; they do not silently override requirements or ADRs.
-- PRD, User Stories, and UAT are three independent views of the same source snapshot, not independent sources of functionality.
+- The delta, applied to the baseline, determines the target functional and non-functional behavior. The delta supersedes only the requirements it explicitly changes; unchanged relevant baseline requirements remain in force.
+- Approved ADRs are authoritative for architectural constraints. Proposal and design provide the objective and implementation context; they do not silently override requirements or ADRs.
+- PRD, User Stories, and UAT are three independent views of the same source snapshot, not independent sources of functionality. `project.md` is an index of the package and states no behavior of its own.
 - If the source materials disagree or essential behavior is missing, report the source locations and open questions. Do not resolve them by guessing or introduce features, priorities, thresholds, or architecture decisions absent from the sources.
 
 Determine affected repositories and dependencies only from documented sources or explicit user instructions. Mark unresolved scope as a blocker to development readiness.
+
+### What the package contains and what it leaves out
+
+The package has to be sufficient and lean:
+
+- **Sufficient.** A development agent that reads only `gsd/` must be able to tell what to build and how the result is accepted. Therefore the PRD states every requirement of the change in full, and no document of the package sends the reader to `proposal.md`, `design.md`, `tasks.md` or a delta file for missing detail. Source references stay in the package for traceability; they are not required reading.
+- **Lean.** Carry only what development and acceptance need. Leave out the mechanics of OpenSpec (delta operation keywords, synchronization and archive steps), the history of the discussion, rejected alternatives, the OpenSpec task list, and anything the delta does not turn into behavior or a constraint.
+- **One place for each fact.** Requirements and constraints live in the PRD, user behavior in the stories, checks in the UAT scenarios. `project.md` links them and repeats none of them.
 
 ### Identifiers
 
@@ -88,17 +114,22 @@ Write each artifact in the language its kind already uses in this repository: th
 
 ## 3. Generate three independent artifacts
 
-Read the templates from the plugin root (`../../templates/` relative to this skill directory).
+Read the templates from the plugin root (`../../templates/` relative to this skill directory). All output paths below are inside `openspec/changes/<change-id>/`.
 
 Use three independent generation passes. Run them in parallel if the runtime supports delegation with isolated inputs; otherwise run sequentially using the same original source snapshot. No pass may use another pass's generated artifact as its requirements source. Cross-link the results only after generation.
 
-### PRD.md — Development Specification
+### gsd/PRD.md — Development Specification
 
-Use `templates/prd.md`. Produce exactly one `PRD.md` per change, regardless of the number of affected repositories. Explain the objective, business context, current and target behavior, scope, out-of-scope items, functional and non-functional requirements, constraints, affected components, and dependencies. Reference the actual baseline and delta requirement headings and scenario headings wherever they support a statement. Include proposal, design and applicable ADR references. Keep it readable as the first substantive entry point for human review and GSD planning.
+Use `templates/prd.md`. Produce exactly one `gsd/PRD.md` per change, regardless of the number of affected repositories. Explain the objective, business context, current and target behavior, scope, out-of-scope items, functional and non-functional requirements, constraints, affected components, and dependencies. Keep it readable as the first substantive document for human review and GSD planning.
+
+- State every requirement that the change adds, modifies or removes as a requirement of the target state, under its exact header: the normative statement quoted exactly, and each scenario with its conditions and expected outcome. Development works from this document and does not open the delta files.
+- Say for each one whether it is new, changed or removed. For a changed requirement, say what differs from the current behavior; for a removed one, the behavior that must no longer exist. Do not reproduce the delta operation syntax.
+- List the unchanged baseline requirements the change depends on, with the behavior that must keep working.
+- Give the capability and a relative link for every requirement as its source reference. Include the applicable ADRs as constraints, with what each one constrains.
 
 List the product-level stories and acceptance cases that the change affects (see section 4). They are the regression scope of the change and the documents to update after acceptance.
 
-### user-stories/ — User Behavior Reference
+### gsd/user-stories/ — User Behavior Reference
 
 Use `templates/user-story.md`. Generate individual Markdown files for affected user goals and behavior. Explain actors, actions, outcomes, relevant alternate flows, and changed or removed behavior. Do not manufacture personas or require a user story for an internal-only requirement. Reuse existing story identifiers where applicable. Link each story to the source OpenSpec requirements/scenarios. User Stories do not override requirements and are supporting context during development and acceptance.
 
@@ -106,7 +137,7 @@ Use `templates/user-story.md`. Generate individual Markdown files for affected u
 - A technical mechanism without a user goal is not a story. Never write "as the system, I want". Leave it to the PRD.
 - A story states no behavior, limit or outcome that its source requirements and scenarios do not contain.
 
-### uats/ — Acceptance Specification
+### gsd/uats/ — Acceptance Specification
 
 Use `templates/uat.md`. Generate individual Markdown test cases directly from the same OpenSpec snapshot. Define observable expected results, preconditions, test data, steps, pass criteria, and evidence requirements. Cover affected mandatory behavior, negative cases, removed behavior, and relevant regression scenarios as supported by the sources. Do not impose an arbitrary number of tests per requirement. Distinguish repository-local acceptance from cross-component acceptance. Do not split a cross-component scenario merely to match repository boundaries. Record external prerequisites and whether a scenario needs manual or automated execution, if known. Never mark a test as passed during specification generation.
 
@@ -125,8 +156,10 @@ After all three passes, add traceability links between UAT scenarios and relevan
 - Check coverage scenario by scenario: every scenario of an added or modified requirement is covered by at least one UAT case or by a documented exception with its reason; every removed requirement has a check that the behavior is gone, or a documented exception. An exception is a proposal: the agent does not approve it.
 - Report coverage as counts — scenarios in scope, covered, excepted, uncovered. Never write "fully covered" or "100% covered".
 - Use real requirement/scenario headings and relative paths. Use existing identifiers when available; never assume OpenSpec has native REQ IDs. `US-*` and `UAT-*` identifiers are local conventions of this harness.
-- Give every source reference as the capability, the exact header text and a relative link. After the change is archived its directory moves one level deeper (`openspec/changes/archive/<date>-<change-id>/`), and relative links to the baseline no longer resolve; the header text keeps the reference findable.
+- Give every source reference as the capability, the exact header text and a relative link. After the change is archived its directory moves one level deeper (`openspec/changes/archive/<date>-<change-id>/`). Links inside `gsd/` and to the delta files of the change keep working, because the package moves with the change; relative links to the baseline no longer resolve, and the header text keeps the reference findable.
 - Verify each source reference, story reference and UAT reference exists. Resolve relative links from the referencing file, not the working directory.
+- Check that every requirement header cited by a story or a UAT case is stated in the PRD, and that every requirement of the delta is in the PRD.
+- Check the package for sufficiency: read `gsd/` as a reader who has nothing else. Any place where the reader would have to open `proposal.md`, `design.md`, `tasks.md` or a delta file to know what to build or how to accept it is a defect of the package.
 - Check all artifacts for conflicting behavior, omitted requirements, unsupported features, and unverifiable expected outcomes. Preserve explicit priorities and dependencies; do not assign invented business priority or complexity estimates.
 - Check for unsupported statements: for every behavior statement in a story and every expected result in a UAT case, name the requirement or scenario it comes from. A statement without a source is removed or moved to the open questions of the PRD. This is the most frequent defect of derived artifacts. Where the runtime supports delegation, give this check to an agent that did not write the artifacts and receives only the snapshot and the artifacts.
 - If existing project-specific generators for User Stories or UAT are available, reuse them only after confirming they satisfy this contract. Do not assume they exist or have been inspected.
@@ -137,41 +170,43 @@ When product-level `user-stories/` and `uat/` exist, find the stories and accept
 
 State in the report which checks were made by a command, which by an agent, and which remain for a person. An agent's reading is never described as human review.
 
-## 5. Extend the native tasks.md
+## 5. Write gsd/project.md
 
-Use `templates/tasks.md` as an extension pattern, **not** a replacement file. Keep the original OpenSpec implementation plan, task numbers, task text, checkbox state, and manual edits. Only refine existing tasks where needed and explicitly justified by source requirements; do not silently change their meaning. Do not duplicate GSD's internal planning.
+Use `templates/project.md`. Write this file last, from the validated PRD, stories and UAT scenarios. It defines the GSD project of the change: it is the one file handed to GSD Core in the code repository, and from it GSD Core reaches everything else.
 
-Add a compact managed Development Context section before the implementation groups. It must establish:
+It must establish:
 
-- Change identifier, source revision/fingerprint and applicable target repository scope.
-- `PRD.md` as the first substantive reading, with links to the authoritative baseline/delta, proposal, design and ADRs.
-- Applicable UAT links, including local and cross-component applicability; User Stories as optional supporting references.
-- Requirement authority, conflict escalation, dependency ordering, and access to the external specification repository.
-- The GSD workflow: read PRD and source requirements; review UAT before planning; derive phases and tasks in the target code repository; implement; run final UAT and record evidence.
+- The change identifier, the source revision/fingerprint and the status of the package.
+- What is being built, in a few sentences. No requirement text: the PRD holds it.
+- The documents of the package with their roles and reading order: `PRD.md` first, as the source of the project requirements; every file in `uats/` before planning, as the acceptance specification; `user-stories/` as supporting reference. List every UAT scenario with its scope and applicable components, and every user story with its goal, as relative links.
+- The target repositories, the part of the work that belongs to each, and the documented dependencies and their order. An unresolved scope is written as a blocker, not guessed.
+- How GSD Core uses the package: take the project requirements from the PRD, adding none and dropping none; plan phases and tasks in the code repository; make final verification execute every applicable UAT scenario and record `PASS`, `FAIL` or `BLOCKED` with evidence.
+- The rules of development: the package is read-only; unclear, contradictory or unimplementable content is reported, never decided by development; corrections are made in the OpenSpec change and the package is derived again.
+- The definition of done: all requirements of the PRD in scope are implemented, and every applicable UAT scenario passed with evidence. A failed or blocked scenario is never treated as passed. A single repository may be verified separately, but the whole change is not accepted until the cross-component scenarios and dependencies are satisfied and a person records the acceptance. When the PRD lists product-level acceptance cases in the regression scope, they belong to final verification.
 
-Append a **final Verification / UAT** group after the existing tasks. Assign unused group and task numbers without renumbering existing tasks. Include one actionable execution task per applicable UAT scenario, or an explicitly justified grouping. Require preconditions, test data, execution, evidence, `PASS`/`FAIL`/`BLOCKED`, defect correction and retesting. When the PRD lists product-level acceptance cases in the regression scope, include a task to run them. The final acceptance gate requires all applicable mandatory UAT to pass with evidence. No blocked or failed mandatory UAT may be treated as passed. A local repository may be verified separately, but the entire Change is not accepted until cross-component tests and dependencies are satisfied.
+All links in `project.md` are relative to its own directory, and the file says so: GSD Core runs in another repository, where neither the working directory nor the specification repository's `CLAUDE.md` gives the reader any context.
 
-Use `SPECH:CONTEXT:BEGIN/END` and `SPECH:UAT:BEGIN/END` markers to identify managed content. If an existing native acceptance group already covers the same work, integrate the missing requirements without duplicating tasks; preserve its original content and numbering. If the merge cannot be done safely, show a proposed diff and request approval. Keep the standard numbered Markdown checkbox format. All newly generated execution tasks must be unchecked.
-
-Do not create a separate GSD-INPUT file. The updated `tasks.md` is the development input. The required context and final gate must be present there because the specification repository's `CLAUDE.md` may not be loaded by GSD in another repository.
+Do not put a task breakdown, phases, estimates or implementation decisions into `project.md`. GSD Core owns planning.
 
 ## 6. Save and review
 
-Write the proposed artifacts only within the selected active change:
+Write only inside the `gsd/` directory of the selected active change:
 
 ```text
-PRD.md
-user-stories/US-*.md
-uats/UAT-*.md
-tasks.md
+gsd/project.md
+gsd/PRD.md
+gsd/user-stories/US-*.md
+gsd/uats/UAT-*.md
 ```
 
-On repeat runs, update only necessary derived content. Preserve identifiers, manual edits, existing checkboxes and completed-task evidence; do not delete or replace files silently. If source changes invalidate completed work, report the stale evidence and request approval for resetting affected tasks. Update the existing managed sections instead of adding duplicates. If the change was already approved, report that modifying the package requires renewed approval.
+Do not modify `proposal.md`, `design.md`, `tasks.md`, the delta specifications, the baseline, ADRs, archive content, or product-level User Stories/UAT. Do not insert links, anchors or identifiers into specification files. Human corrections to functionality must be made in the OpenSpec change and then re-derived.
 
-Do not modify proposal, design, baseline specs, delta specs, ADRs, archive content, or product-level User Stories/UAT in this skill. Do not insert links, anchors or identifiers into specification files. Human corrections to functionality must be made in the OpenSpec change and then re-derived.
+On repeat runs, update only necessary derived content. Preserve identifiers and manual edits; do not delete or replace files silently. Remove a story or a UAT scenario whose source no longer exists only after reporting it. If the change was already approved, report that modifying the package requires renewed approval. If development has already started from an earlier version of the package, report which requirements and scenarios changed, so that the GSD project can be brought in line.
 
-After writing, validate the change again with the installed OpenSpec CLI: the derived files and the extended `tasks.md` must not break it. Report the actual result.
+A change processed by an earlier version of this skill may have `PRD.md`, `user-stories/` and `uats/` at the root of the change, and sections between `SPECH:CONTEXT` or `SPECH:UAT` markers in its `tasks.md`. Report what is found. Propose moving the files into `gsd/` and removing the marked sections from `tasks.md`, and do it only with the user's approval; never keep two copies of a derived document.
 
-Review the resulting diff, source fingerprints, coverage, links, and final UAT group. Confirm no original tasks were lost and all new execution tasks remain unchecked. Report created/updated/preserved files, the coverage counts, uncovered requirements and proposed exceptions, the affected product-level stories and acceptance cases, unresolved conflicts and target repository scope. Mark the package `ready for human review` only when the checks pass; otherwise report the blockers. Never label it approved on the user's behalf, and never state that a person read each requirement, story or scenario.
+After writing, validate the change again with the installed OpenSpec CLI: the `gsd/` directory must not break it. Report the actual result.
 
-GSD planning and execution occur later, in the target code repository, using the approved `tasks.md`. Do not start those workflows here. The Markdown contract directs GSD but is not a runtime enforcement guarantee; local integration testing is necessary.
+Review the resulting diff, source fingerprints, coverage, and links. Confirm that nothing outside `gsd/` changed. Report created/updated/preserved files, the coverage counts, uncovered requirements and proposed exceptions, the affected product-level stories and acceptance cases, unresolved conflicts and target repository scope. Mark the package `ready for human review` only when the checks pass; otherwise report the blockers. Never label it approved on the user's behalf, and never state that a person read each requirement, story or scenario.
+
+GSD planning and execution occur later, in the target code repository, starting from the approved `gsd/project.md`. Do not start those workflows here. The Markdown contract directs GSD but is not a runtime enforcement guarantee; local integration testing is necessary.

@@ -16,10 +16,10 @@ spech/
 ├── bin/spech                  # helper for the mechanical steps of init and bootstrap
 ├── templates/
 │   ├── CLAUDE.md
+│   ├── project.md             # definition of the GSD project of a change
 │   ├── prd.md
 │   ├── user-story.md
 │   ├── uat.md
-│   ├── tasks.md
 │   └── bootstrap/
 │       ├── pipeline.json      # the fixed bootstrap pipeline
 │       ├── MISSION.md         # project description given to GSD
@@ -33,7 +33,7 @@ spech/
 | --- | --- |
 | `/spech:init [product-spec path] [--bootstrap <source-repo-path>...]` | Check OpenSpec and GSD Core installations and skill availability; initialize the specification repository, install repository instructions, and import existing ADRs and system requirements into `docs/adr/` and `docs/system/`. With `--bootstrap`, continue into the bootstrap. |
 | `/spech:bootstrap <source-repo-path>` | Reconstruct the baseline of an existing product from a source repository as a GSD Core project with a fixed pipeline: evidence, then an OpenSpec baseline, then product-level User Stories and UAT. Runs strictly inside the specification repository and requires a GSD codebase map in every source repository. Runs `/spech:init` first when the specification repository is not initialized. |
-| `/spech:derive <change-id>` | Derive one PRD, User Stories and UAT scenarios from an OpenSpec change; extend its existing `tasks.md` for GSD development and final acceptance. |
+| `/spech:derive <change-id>` | Derive the development package of an OpenSpec change from its delta specifications: a separate `gsd/` directory with one PRD, User Stories, UAT scenarios, and `project.md`, which defines the GSD project and links them. |
 
 ## Prerequisites and installation
 
@@ -200,38 +200,42 @@ Inside `product-spec`, use the OpenSpec 2.1 skills:
 /spech:derive add-mfa
 ```
 
-Derivation takes place before human approval. It produces:
+Derivation takes place before human approval. An OpenSpec change is written for specification work, and much of it is not needed to develop the change. The skill distills it into a separate directory, `gsd/`, and touches nothing else in the change:
 
 ```text
 openspec/changes/add-mfa/
-├── proposal.md
+├── proposal.md                  # OpenSpec artifacts: not modified
 ├── design.md
+├── tasks.md
 ├── specs/
-│   └── authentication/spec.md
-├── PRD.md
-├── user-stories/
-│   └── US-001.md
-├── uats/
-│   ├── UAT-001.md
-│   └── UAT-002.md
-└── tasks.md
+│   └── authentication/spec.md   # delta specifications: the requirements source
+└── gsd/                         # written by /spech:derive
+    ├── project.md               # defines the GSD project; links the documents below
+    ├── PRD.md
+    ├── user-stories/
+    │   └── US-001.md
+    └── uats/
+        ├── UAT-001.md
+        └── UAT-002.md
 ```
 
-The three derived artifacts are generated independently from OpenSpec baseline plus delta, then cross-linked. Coverage is checked scenario by scenario and reported as counts. When the repository has a product-level catalogue, the PRD lists the existing stories and acceptance cases that the change affects: they are the regression scope and the documents to update after acceptance. The existing native `tasks.md` remains the implementation plan and gains a compact development context and a final UAT group. No separate GSD input file is required.
+The requirements source is the delta specifications of the change, applied to the baseline. The PRD, the User Stories and the UAT scenarios are generated independently from that snapshot, then cross-linked. The package is meant to be sufficient and lean: the PRD states every requirement of the change in full, so that development does not have to open the proposal, the design, the task list or the delta files, and nothing is carried over that development and acceptance do not need. Coverage is checked scenario by scenario and reported as counts. When the repository has a product-level catalogue, the PRD lists the existing stories and acceptance cases that the change affects: they are the regression scope and the documents to update after acceptance.
+
+`project.md` is written last. It defines the GSD project: what is being built, the documents and their reading order, the target repositories and dependencies, the rules of development, and the definition of done with the mandatory final UAT. The native `tasks.md` is not the development input and is not modified: GSD Core plans its own work.
 
 Review the PRD and UAT to validate the intended behavior. If there is a requirements error, revise the OpenSpec change (for example with `/openspec-update-change`, where that skill is installed, or by editing the change artifacts) and re-run derivation. Approve the complete package explicitly before development.
 
 ### Use with GSD Core
 
-Start GSD in the relevant **code repository**. Provide the approved `tasks.md` path as the development input, for example:
+Start GSD in the relevant **code repository**. Provide the approved `project.md` path as the development input, for example:
 
 ```text
-../product-spec/openspec/changes/add-mfa/tasks.md
+../product-spec/openspec/changes/add-mfa/gsd/project.md
 ```
 
-Use the installed GSD Core `/gsd-new-project` or `/gsd-new-milestone` workflow, explicitly asking it to read the input and all linked authoritative documents. The documented GSD new-project workflow supports `--auto @file.md` in versions exposing that option; confirm it in the installed version before using it. Do not assume the same flag exists for new-milestone.
+Use the installed GSD Core `/gsd-new-project` or `/gsd-new-milestone` workflow, explicitly asking it to read the input and the documents it links: the PRD, the UAT scenarios and the User Stories. The documented GSD new-project workflow supports `--auto @file.md` in versions exposing that option; confirm it in the installed version before using it. Do not assume the same flag exists for new-milestone.
 
-The PRD is the first substantive reading, OpenSpec remains authoritative, and UAT is a required planning input and final verification phase. User Stories clarify behavior when needed. GSD owns phase planning, code and tests. The completion gate requires actual acceptance evidence, not merely a generated plan.
+`project.md` is the entry point, the PRD is the first substantive reading and the source of the project requirements, OpenSpec remains authoritative, and UAT is a required planning input and final verification phase. User Stories clarify behavior when needed. GSD owns phase planning, code and tests. The completion gate requires actual acceptance evidence, not merely a generated plan.
 
 After human acceptance, synchronize the approved specification delta and archive the change using OpenSpec's supported sync/archive workflow; update the product-level derived artifacts separately.
 
@@ -274,10 +278,11 @@ Before using on real changes, test in a disposable repository:
 - Run the bootstrap against a small source repository that has no codebase map. Confirm it stops and names the repository to map. Map it with `/gsd-map-codebase` in that repository and run the bootstrap again.
 - Start the bootstrap one directory above `product-spec` and in a subdirectory of it. Confirm it refuses both.
 - Let the bootstrap start. Confirm the source repository is unchanged (`spech verify-sources`), that nothing was written outside `product-spec`, that `spech verify-roadmap` reports `CONFORMS` for the roadmap GSD wrote, and that `spech store` registers the store with the installed OpenSpec version.
-- Create a small valid OpenSpec change, derive the artifacts before approval, and verify source links and coverage.
-- Confirm the original `tasks.md` tasks and checkboxes remain, the final UAT section is present once, and a second derivation does not duplicate it.
-- Validate the extended native change with the installed OpenSpec CLI. Test the normal sync/archive workflow only on a disposable accepted change.
-- In a sibling code repository, confirm GSD can resolve the external `tasks.md`, PRD, specs and UAT links at the approved revision. Check that UAT is included in planning and final verification. Test that failed/blocked acceptance scenarios prevent the intended completion decision.
+- Create a small valid OpenSpec change, derive the package before approval, and verify source links and coverage.
+- Confirm that everything was written into `gsd/`, that `proposal.md`, `design.md`, `tasks.md` and the delta files are unchanged, and that a second derivation does not duplicate anything.
+- Read `gsd/` alone and confirm it is enough to know what to build and how it is accepted.
+- Validate the change with the `gsd/` directory in it, using the installed OpenSpec CLI. Test the normal sync/archive workflow only on a disposable accepted change, and confirm `gsd/` moves with the change.
+- In a sibling code repository, confirm GSD can resolve the external `project.md` and the PRD, UAT and User Story links at the approved revision. Check that UAT is included in planning and final verification. Test that failed/blocked acceptance scenarios prevent the intended completion decision.
 
 ## Verification status
 
@@ -293,7 +298,8 @@ Not verified yet:
 - None of the three skills has been executed end to end in a live Claude Code session in this form. The first live start of `/spech:derive` stopped at its prerequisites because the skill demanded OpenSpec skills it never calls, one of which the repository did not have; version 0.2.1 removes that demand. The run after the fix is still to be made.
 - A bootstrap whose GSD project lives inside the specification repository, with source repositories outside the working directory.
 - `spech store` was run only against the stub, never against a real OpenSpec CLI.
-- Actual GSD task import, cross-repository access, and enforcement of acceptance gates.
+- Whether GSD Core builds its project from `gsd/project.md` as intended, cross-repository access, and enforcement of acceptance gates.
+- That the installed OpenSpec CLI validates, synchronizes and archives a change that has a `gsd/` directory.
 
 Not included:
 

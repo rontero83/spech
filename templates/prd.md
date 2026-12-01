@@ -30,9 +30,28 @@
 
 ## Functional Requirements
 
-| Requirement / expected behavior | Source specification and heading |
-| --- | --- |
-| [Requirement summary] | [Actual baseline or delta link, with requirement/scenario heading] |
+[One subsection for every requirement that the change adds, modifies or removes, stated as a requirement of the target state. State it completely: development works from this document and does not open the delta files.]
+
+### [Exact requirement header from the specification]
+
+- **Change:** [New / Changed / Removed]
+- **Source:** [Capability and relative link to the specification]
+
+[The normative statement, quoted exactly. `SHALL` and `MUST` stay as written.]
+
+[For a changed requirement: what differs from the current behavior. For a removed one: the behavior that must no longer exist.]
+
+Scenarios:
+
+- **[Exact scenario header]** — [its conditions and its expected outcome, as the specification states them]
+
+### Unchanged Behavior the Change Depends On
+
+| Requirement that stays in force | Behavior that must keep working | Source |
+| --- | --- | --- |
+| [Exact requirement header] | [Summary] | [Capability and relative link to the baseline] |
+
+[State "none" when the change depends on no unchanged requirement.]
 
 ## Non-Functional Requirements
 
@@ -60,8 +79,10 @@
 
 ## Source Specifications
 
-- [Proposal](./proposal.md)
-- [Design](./design.md) — if applicable
+For traceability. Development does not need to read them: this document states the requirements in full.
+
+- [Relevant delta specifications and headings, as relative links such as `../specs/<capability>/spec.md`]
 - [Relevant baseline specifications and headings]
-- [Relevant delta specifications and headings]
 - [Applicable ADRs]
+- [Proposal](../proposal.md)
+- [Design](../design.md) — if applicable

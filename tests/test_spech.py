@@ -769,8 +769,31 @@ class Package(unittest.TestCase):
         self.assertEqual((claude.count("<!-- SPECH:BEGIN -->"), claude.count("<!-- SPECH:END -->")), (1, 1))
         for name in ("MISSION.md", "MILESTONE-CONTEXT.md", "RULES.md", "pipeline.json"):
             self.assertTrue(os.path.isfile(os.path.join(PLUGIN, "templates", "bootstrap", name)), name)
-        for name in ("prd.md", "tasks.md", "uat.md", "user-story.md"):
+        for name in ("project.md", "prd.md", "uat.md", "user-story.md"):
             self.assertTrue(os.path.isfile(os.path.join(PLUGIN, "templates", name)), name)
+
+    def test_derive_writes_a_separate_gsd_package(self):
+        text = self.read("skills", "derive", "SKILL.md")
+        save = text.split("## 6. Save and review", 1)[1]
+        written = re.search(r"```text\n(.*?)```", save, re.S).group(1).split()
+        self.assertEqual(written, ["gsd/project.md", "gsd/PRD.md", "gsd/user-stories/US-*.md", "gsd/uats/UAT-*.md"])
+        for name in ("project.md", "prd.md", "user-story.md", "uat.md"):
+            self.assertIn("`templates/%s`" % name, text)
+        # the OpenSpec artifacts of the change are sources, never outputs
+        self.assertIn("Do not modify `proposal.md`, `design.md`, `tasks.md`, the delta specifications", save)
+        self.assertFalse(os.path.exists(os.path.join(PLUGIN, "templates", "tasks.md")))
+        self.assertIn("`specs/**/spec.md`, are the requirements source", text)
+
+    def test_project_definition_links_the_package(self):
+        project = self.read("templates", "project.md")
+        for link in ("(./PRD.md)", "(./uats/)", "(./user-stories/)", "(./uats/UAT-ID.md)",
+                     "(./user-stories/US-ID.md)"):
+            self.assertIn(link, project)
+        self.assertNotIn("../", project)   # the definition points only into its own package
+        self.assertIn("## Definition of Done", project)
+        for name in ("CLAUDE.md", "bootstrap/MISSION.md"):
+            self.assertIn("gsd/", self.read("templates", *name.split("/")), name)
+        self.assertIn("gsd/project.md", self.read("README.md"))
 
 
 if __name__ == "__main__":

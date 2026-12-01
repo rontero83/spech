@@ -264,7 +264,7 @@ otherwise it is `PROVISIONAL`. Stories are written in **{{LANGUAGE}}**.
 Every document ID in the stories, the map and the index is a working relative link.
 
 This is the **product-level** catalogue. Stories and UAT scenarios that `/spech:derive` later writes inside
-an OpenSpec change (`openspec/changes/<change-id>/user-stories/`, `uats/`) are a separate, change-local set;
+an OpenSpec change (`openspec/changes/<change-id>/gsd/user-stories/`, `gsd/uats/`) are a separate, change-local set;
 the product-level catalogue is updated only after a change is accepted.
 
 ## 7. UAT

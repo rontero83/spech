@@ -24,7 +24,7 @@ import shutil
 import subprocess
 import sys
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 STATE_DIR = ".spech"
 CONFIG_NAME = "config.json"
 STORE_LOG = "store-setup.log"
